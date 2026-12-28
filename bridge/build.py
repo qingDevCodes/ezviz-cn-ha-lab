@@ -1,0 +1,63 @@
+"""Build a pinned go2rtc checkout with a temporary, non-destructive Go overlay."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+REV = "1c84d99212769dec3e43c3ebe7f2ecad2d02fc32"
+CLIENT = "d49c5c0254f9ae73a3293b9d8d14a5581f4a5768dac10d83df23ecd1ca13797c"
+
+
+def overlay(root, work):
+    pkg = root / "pkg" / "ezviz"
+    source = pkg / "client.go"
+    original = source.read_text(encoding="utf-8")
+    anchor = "p2p, err := api.getP2PConfig(c.cfg.serial)"
+    if hashlib.sha256(original.encode()).hexdigest() != CLIENT or original.count(anchor) != 1:
+        raise SystemExit("unexpected go2rtc client source")
+    split = """return c.connectAuthenticated(api)
+}
+
+func (c *Client) connectAuthenticated(api *apiClient) error {
+    """
+    modified = work / "client.go"
+    modified.write_text(original.replace(anchor, split + anchor), encoding="utf-8")
+    extension = work / "mainland.go"
+    extension.write_bytes((HERE / "mainland.go.in").read_bytes())
+    mapping = {str(source): str(modified), str(pkg / extension.name): str(extension)}
+    path = work / "overlay.json"
+    path.write_text(json.dumps({"Replace": mapping}), encoding="utf-8")
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("checkout", type=Path)
+    parser.add_argument("--test", action="store_true")
+    parser.add_argument("--out", type=Path, default=Path("cb1-bridge"))
+    args = parser.parse_args()
+    root = args.checkout.resolve()
+    env = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", GOPROXY="off",
+               GOFLAGS="", CGO_ENABLED="0")
+    if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip() != REV:
+        raise SystemExit("wrong go2rtc revision")
+    if subprocess.check_output(["git", "status", "--porcelain", "--", "pkg", "go.mod", "go.sum"],
+                               cwd=root):
+        raise SystemExit("use a clean go2rtc checkout")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = overlay(root, Path(tmp))
+        flags = ["-mod=readonly", "-overlay", str(path), "-tags", "ezviz_live"]
+        files = [str(HERE / f) for f in ("main.go", "live.go")]
+        if args.test:
+            cmd = ["go", "test", *flags, *files, str(HERE / "live_test.go")]
+        else:
+            cmd = ["go", "build", *flags, "-trimpath", "-o", str(args.out.resolve()), *files]
+        subprocess.run(cmd, cwd=root, env=env, check=True)
+
+
+if __name__ == "__main__":
+    main()

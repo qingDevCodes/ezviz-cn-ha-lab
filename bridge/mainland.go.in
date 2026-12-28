@@ -1,0 +1,36 @@
+package ezviz
+
+import (
+	"errors"
+	"net/http"
+)
+
+// DialMainland uses the fresh result of a user-authorized SDK login.
+// The normal server-side authorization checks apply to every cloud request.
+func DialMainland(serial, session string) (*Client, error) {
+	if serial == "" || session == "" || extractUserID(session) == "" {
+		return nil, errors.New("unsupported mainland login result")
+	}
+	const origin = "https://api.ys7.com"
+	api := newAPIClient(origin)
+	api.sessionID = session
+	api.http.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	api.http.Transport = mainlandTransport{http.DefaultTransport}
+	client := &Client{cfg: config{baseURL: origin, serial: serial, channel: 1, subtype: "main"}}
+	if err := client.connectAuthenticated(api); err != nil {
+		return nil, errors.New("mainland stream unavailable")
+	}
+	return client, nil
+}
+
+type mainlandTransport struct{ next http.RoundTripper }
+
+func (t mainlandTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || req.URL.Host != "api.ys7.com" ||
+		req.URL.User != nil || req.Header.Get("sessionId") == "" {
+		return nil, errors.New("invalid mainland API request")
+	}
+	return t.next.RoundTrip(req)
+}

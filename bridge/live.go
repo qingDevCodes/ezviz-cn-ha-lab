@@ -6,8 +6,8 @@ import "github.com/AlexxIT/go2rtc/pkg/ezviz"
 
 type camera struct{ client *ezviz.Client }
 
-func dial(raw string) (stream, error) {
-	client, err := ezviz.Dial(raw)
+func dial(r request) (stream, error) {
+	client, err := ezviz.DialMainland(r.Serial, r.Session)
 	if err != nil {
 		return nil, invalid
 	}

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import struct
 import unittest
 from unittest.mock import Mock, patch, AsyncMock
@@ -20,7 +21,7 @@ class AccountTests(unittest.TestCase):
         self.addCleanup(self.account.close)
 
     def test_sms_is_explicit(self):
-        self.client.login.side_effect = [Challenge, dict(session_id=True, api_url="api.ys7.com")]
+        self.client.login.side_effect = [Challenge, dict(session_id="synthetic", api_url="api.ys7.com")]
         self.assertEqual(self.account.begin(), Status.CODE)
         self.client.login.assert_called_once_with(sms_code=None)
         with self.assertRaises(ValueError):
@@ -47,14 +48,27 @@ class AccountTests(unittest.TestCase):
         self.client.login.assert_called_once()
 
     def test_unexpected_region(self):
-        self.client.login.return_value = dict(session_id=True, api_url="example.invalid")
+        self.client.login.return_value = dict(session_id="synthetic", api_url="example.invalid")
+        self.assertEqual(self.account.begin(), Status.FAILED)
+
+
+    def test_expiry(self):
+        self.client.login.return_value = dict(session_id="synthetic", api_url="api.ys7.com")
+        with patch("cn_account.time.monotonic", side_effect=[5, 125]):
+            self.account.begin()
+            with self.assertRaises(RuntimeError):
+                self.account._take_for_playback()
+        self.assertEqual(self.account.status, Status.FAILED)
+
+    def test_bad_session(self):
+        self.client.login.return_value = dict(session_id="invalid\nheader", api_url="api.ys7.com")
         self.assertEqual(self.account.begin(), Status.FAILED)
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled(self):
         credentials = Mock()
-        p = Playback(Bridge("unused", credentials, Mock()))
+        p = Playback(Bridge("unused", credentials, "DEMO", Mock()))
         p.manual_play()
         self.assertEqual(p.state, "failed")
         credentials.assert_not_called()
@@ -74,11 +88,22 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         decoder.parse.side_effect = [[], ["packet"]]
         decoder.decode.return_value = ["decoded"]
         displayed = asyncio.Event()
-        factory = Bridge("unused", lambda: ("demo", "dummy", "DEMO"),
+        client = Mock()
+        client.login.side_effect = [
+            Challenge, dict(session_id="synthetic", api_url="api.ys7.com", rf_session_id="unused")
+        ]
+        account = MainlandAccount("demo", "dummy", sdk=(Mock(return_value=client), Challenge))
+        self.addCleanup(account.close)
+        self.assertEqual(account.begin(), Status.CODE)
+        factory = Bridge("unused", account, "DEMO",
                          lambda frame: displayed.set(), enable_live=True)
         p = Playback(factory)
         with patch.dict("sys.modules", {"av": av}), patch(
                 "asyncio.create_subprocess_exec", return_value=child) as launch:
+            p.manual_play()
+            self.assertEqual(p.state, "failed")
+            launch.assert_not_called()
+            self.assertEqual(account.verify("000000"), Status.READY)
             p.manual_play()
             unit = struct.pack(">BI", 5, 4) + bytes(4)
             reader.feed_data(unit * 2)
@@ -94,9 +119,16 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             child.stdin.write.assert_called_once()
             launch.assert_awaited_once()
             self.assertNotIn("dummy", str(launch.call_args))
+            payload = json.loads(child.stdin.write.call_args.args[0])
+            self.assertEqual(payload, {"serial": "DEMO", "session": "synthetic"})
+            self.assertEqual(account.status, Status.USED)
+            p.manual_play()
+            self.assertEqual(p.state, "failed")
+            launch.assert_awaited_once()
+            self.assertEqual(client.login.call_count, 2)
 
     async def test_cancel_before_spawn(self):
-        factory = Bridge("unused", Mock(), Mock(), enable_live=True)
+        factory = Bridge("unused", Mock(status=Status.READY), "DEMO", Mock(), enable_live=True)
         p = Playback(factory)
         with patch("asyncio.create_subprocess_exec") as launch:
             p.manual_play()

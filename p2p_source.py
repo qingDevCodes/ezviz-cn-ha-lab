@@ -2,6 +2,9 @@
 import asyncio
 import json
 import struct
+import re
+
+from cn_account import MainlandAccount, Status
 from pathlib import Path
 
 
@@ -27,9 +30,12 @@ async def read_video(reader, decoder_factory, emit):
 class Bridge:
     """Share this factory across all attempts for one camera."""
 
-    def __init__(self, binary, credentials, display, *, enable_live=False):
+    def __init__(self, binary, account: MainlandAccount, serial, display, *, enable_live=False):
         self.binary = Path(binary).resolve()
-        self.credentials = credentials  # Callable returning account, password, serial
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", serial):
+            raise ValueError("invalid device identifier")
+        self.account = account
+        self.serial = serial
         self.display = display          # Receives decoded PyAV VideoFrame objects
         self.enabled = enable_live
         self.task = None
@@ -38,6 +44,8 @@ class Bridge:
     def __call__(self):
         if not self.enabled or self.blocked or (self.task and not self.task.done()):
             raise RuntimeError("live disabled or previous attempt still closing")
+        if self.account.status != Status.READY:
+            raise RuntimeError("sign in before manual playback")
         return _Attempt(self)
 
     async def wait_closed(self):
@@ -89,14 +97,13 @@ class _Attempt:
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             if self.stopped:
                 return
-            account, password, serial = self.owner.credentials()
-            if not all(isinstance(v, str) and v for v in (account, password, serial)):
-                raise ValueError("missing field")
-            request = json.dumps(dict(account=account, password=password, serial=serial))
+            session = self.owner.account._take_for_playback()
+            request = json.dumps(dict(session=session, serial=self.owner.serial))
+            del session
             if len(request) >= 8192:
                 raise ValueError("request too long")
             self.child.stdin.write(request.encode() + b"\n")
-            del request, password, account, serial
+            del request
             await self.child.stdin.drain()
             reader = asyncio.create_task(receive())
             waiter = asyncio.create_task(self.finished.wait())

@@ -7,18 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/url"
 	"os"
 	"regexp"
 	"sync"
 )
 
-type request struct{ Account, Password, Serial string }
+type request struct{ Session, Serial string }
 type stream interface {
 	next() (byte, []byte, error)
 	close()
 }
-type opener func(string) (stream, error)
+type opener func(request) (stream, error)
 
 var invalid = errors.New("invalid input or stream")
 var serial = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
@@ -27,11 +26,17 @@ func run(input io.Reader, output io.Writer, open opener) error {
 	reader := bufio.NewReaderSize(input, 8192)
 	line, err := reader.ReadSlice('\n')
 	var r request
-	if err != nil || json.Unmarshal(line, &r) != nil || !serial.MatchString(r.Serial) || r.Account == "" || r.Password == "" {
+	if err != nil || json.Unmarshal(line, &r) != nil || !serial.MatchString(r.Serial) || r.Session == "" || len(r.Session) > 4096 {
 		return invalid
 	}
-	u := url.URL{Scheme: "ezviz", Host: "api.ys7.com", User: url.UserPassword(r.Account, r.Password), Path: "/" + r.Serial, RawQuery: "channel=1&subtype=main"}
-	s, err := open(u.String())
+	for _, c := range r.Session {
+		if c < 33 || c > 126 {
+			return invalid
+		}
+	}
+	s, err := open(r)
+	clear(line)
+	r.Session = ""
 	if err != nil {
 		return invalid
 	}

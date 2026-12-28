@@ -1,5 +1,6 @@
 """Optional mainland account check. Never invoked by the streaming path."""
 from enum import Enum
+import time
 
 
 class Status(Enum):
@@ -7,6 +8,7 @@ class Status(Enum):
     CODE = "verification_required"
     FAILED = "failed"
     CLOSED = "closed"
+    USED = "handed_off"
 
 
 class MainlandAccount:
@@ -32,6 +34,8 @@ class MainlandAccount:
         self._client = factory(account=account, password=password,
                                url="api.ys7.com", timeout=10)
         self.status = None
+        self._pending = None
+        self._deadline = 0.0
 
     def begin(self):
         if self.status is not None:
@@ -49,7 +53,12 @@ class MainlandAccount:
         self.status = Status.FAILED
         try:
             result = self._client.login(sms_code=code)
-            if result.get("session_id") and result.get("api_url") == "api.ys7.com":
+            session = result.get("session_id")
+            if (isinstance(session, str) and session.isascii() and session.isprintable()
+                    and 0 < len(session) <= 4096 and not any(c.isspace() for c in session)
+                    and result.get("api_url") == "api.ys7.com"):
+                self._pending = session
+                self._deadline = time.monotonic() + 120
                 self.status = Status.READY
         except self._challenge:
             if code is None:
@@ -59,7 +68,19 @@ class MainlandAccount:
             pass
         return self.status
 
+    def _take_for_playback(self):
+        """One local transfer from a successful login, on the caller's event loop."""
+        if self.status != Status.READY or not self._pending:
+            raise RuntimeError("mainland sign-in required")
+        session, self._pending = self._pending, None
+        if time.monotonic() >= self._deadline:
+            self.status = Status.FAILED
+            raise RuntimeError("sign-in window expired")
+        self.status = Status.USED
+        return session
+
     def close(self):
+        self._pending = None
         client, self._client = self._client, None
         self.status = Status.CLOSED
         if client is not None:
