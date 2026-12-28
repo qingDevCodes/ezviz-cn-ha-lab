@@ -1,0 +1,71 @@
+package ezviz
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+type authMock func(*http.Request) (*http.Response, error)
+
+func (f authMock) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMainlandRoute(t *testing.T) {
+	const value = "synthetic +&="
+	in, _ := http.NewRequest("POST", "https://api.ys7.com"+originalPath, nil)
+	in.Header.Set("sessionId", value)
+	for _, tc := range []struct {
+		v3         bool
+		status     int
+		body, want string
+	}{
+		{false, 404, "", "auth_not_found"},
+		{true, 404, "", "auth_not_found"},
+		{true, 405, "", "auth_method_not_allowed"},
+		{true, 403, "", "auth_denied"},
+		{true, 302, "", "auth_redirect"},
+		{true, 200, `{"meta":{"code":200}}`, "auth_registration_only"},
+		{true, 200, `{"meta":{"code":403},"resultCode":"0"}`, "auth_denied"},
+		{true, 200, `{"resultCode":"0","secret":{"data":"synthetic"}}`, "auth_registration_schema"},
+		{true, 200, `{"meta":{"code":"200"},"resultCode":0,"secret":{"data":"synthetic"}}`, ""},
+	} {
+		calls := 0
+		mock := authMock(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Host != "api.ys7.com" || r.URL.RawQuery != "" || r.Method != "POST" {
+				t.Fatal("invalid destination")
+			}
+			if tc.v3 {
+				if r.URL.Path != registrationPath || r.Body == nil || r.GetBody != nil {
+					t.Fatal("unexpected registration request")
+				}
+				b, err := io.ReadAll(r.Body)
+				r.Body.Close()
+				form, parseErr := url.ParseQuery(string(b))
+				if err != nil || parseErr != nil || len(form) != 1 || form.Get("sessionId") != value {
+					t.Fatal("form mismatch")
+				}
+			} else if r.URL.Path != originalPath || r.Body != nil {
+				t.Fatal("original request changed")
+			}
+			return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		resp, err := sendAuthorization(mock, in, tc.v3)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if calls != 1 || in.URL.Path != originalPath || in.Body != nil {
+			t.Fatal("mutated or repeated request")
+		}
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Fatal("classification mismatch")
+		}
+	}
+	bad := in.Clone(in.Context())
+	bad.URL.Host = "example.invalid"
+	if _, err := authRequest(bad, true); err == nil {
+		t.Fatal("accepted foreign destination")
+	}
+}

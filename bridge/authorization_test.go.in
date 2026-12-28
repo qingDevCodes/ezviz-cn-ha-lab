@@ -40,7 +40,7 @@ func TestMainlandAuth(t *testing.T) {
 			}
 		}
 	}
-	for code, want := range map[int]string{301: "auth_redirect", 401: "auth_denied", 404: "auth_route", 405: "auth_route", 429: "auth_limited", 500: "auth_service", 400: "auth_http"} {
+	for code, want := range map[int]string{301: "auth_redirect", 401: "auth_denied", 404: "auth_not_found", 405: "auth_method_not_allowed", 429: "auth_limited", 500: "auth_service", 400: "auth_http"} {
 		resp := &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("private"))}
 		if _, err := authResponse(resp, nil); err == nil || err.Error() != want {
 			t.Fatal("HTTP classification")

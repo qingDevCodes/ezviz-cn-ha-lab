@@ -1,0 +1,51 @@
+package ezviz
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// This choice is made at build time, never by a server response or request input.
+const useRegistrationV3 = false
+const originalPath = "/api/p2p/configurations"
+const registrationPath = "/v3/p2pbusiness/configurations/p2p"
+
+func authRequest(in *http.Request, v3 bool) (*http.Request, error) {
+	if in.Method != http.MethodPost || in.URL.Scheme != "https" || in.URL.Host != "api.ys7.com" ||
+		in.URL.User != nil || in.URL.Path != originalPath || in.URL.RawPath != "" ||
+		in.URL.RawQuery != "" || in.URL.ForceQuery || in.URL.Fragment != "" ||
+		in.Host != "" && in.Host != in.URL.Host || in.Header.Get("sessionId") == "" ||
+		in.Body != nil && in.Body != http.NoBody {
+		return nil, errors.New("auth_route_blocked")
+	}
+	if !v3 {
+		return in, nil
+	}
+	form := url.Values{"sessionId": {in.Header.Get("sessionId")}}.Encode()
+	out := in.Clone(in.Context())
+	out.URL.Path = registrationPath
+	out.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	out.ContentLength = int64(len(form))
+	out.Body = io.NopCloser(strings.NewReader(form))
+	out.GetBody = nil
+	return out, nil
+}
+
+func sendAuthorization(next http.RoundTripper, in *http.Request, v3 bool) (*http.Response, error) {
+	req, err := authRequest(in, v3)
+	if err != nil {
+		mainlandStage("auth_route_blocked")
+		return nil, err
+	}
+	if v3 {
+		mainlandStage("auth_registration_v3")
+	} else {
+		mainlandStage("auth_original")
+	}
+	// Exactly one transport call. Never retry on a different endpoint.
+	resp, err := next.RoundTrip(req)
+	return checkedAuthResponse(resp, err, v3)
+}

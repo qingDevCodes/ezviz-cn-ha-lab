@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,10 @@ func TestSDKHandoff(t *testing.T) {
 // The second request is blocked before delivery. Its presence proves only that
 // the pinned go2rtc code accepted the synthetic resource shape.
 func TestResourceMapping(t *testing.T) {
+	expectedPath := "/api/p2p/configurations"
+	if os.Getenv("CB1_TEST_EXPECT_V3") == "1" {
+		expectedPath = "/v3/p2pbusiness/configurations/p2p"
+	}
 	previous := http.DefaultTransport
 	defer func() { http.DefaultTransport = previous }()
 	fixture := "test." + base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"demo"}`)) + ".test"
@@ -100,7 +105,7 @@ func TestResourceMapping(t *testing.T) {
 			http.DefaultTransport = mockTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
 				if calls > 1 {
-					if r.Method != http.MethodPost || r.URL.Path != "/api/p2p/configurations" || calls != 2 {
+					if r.Method != http.MethodPost || r.URL.Path != expectedPath || calls != 2 {
 						t.Fatal("unexpected retry or fallback")
 					}
 					return nil, errors.New("offline boundary")

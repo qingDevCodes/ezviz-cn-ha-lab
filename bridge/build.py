@@ -14,7 +14,7 @@ REV = "1c84d99212769dec3e43c3ebe7f2ecad2d02fc32"
 CLIENT = "d49c5c0254f9ae73a3293b9d8d14a5581f4a5768dac10d83df23ecd1ca13797c"
 
 
-def overlay(root, work, testing=False):
+def overlay(root, work, testing=False, registration=False):
     pkg = root / "pkg" / "ezviz"
     source = pkg / "client.go"
     original = source.read_text(encoding="utf-8")
@@ -59,6 +59,16 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
         auth = work / f"mainland_authorization{suffix}.go"
         auth.write_bytes((HERE / f"authorization{suffix}.go.in").read_bytes())
         mapping[str(pkg / auth.name)] = str(auth)
+    for suffix in (["", "_test"] if testing else [""]):
+        route = work / f"mainland_route{suffix}.go"
+        source_text = (HERE / f"route{suffix}.go.in").read_text(encoding="utf-8")
+        if registration and not suffix:
+            switch = "const useRegistrationV3 = false"
+            if source_text.count(switch) != 1:
+                raise SystemExit("unexpected route template")
+            source_text = source_text.replace(switch, "const useRegistrationV3 = true")
+        route.write_text(source_text, encoding="utf-8")
+        mapping[str(pkg / route.name)] = str(route)
     if testing:
         test = work / "mainland_dynamic_test.go"
         test.write_bytes((HERE / "dynamic_test.go.in").read_bytes())
@@ -71,6 +81,8 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("checkout", type=Path)
+    parser.add_argument("--registration-v3", action="store_true",
+                        help="select experimental v3 registration instead of the legacy route")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--out", type=Path, default=Path("cb1-bridge"))
     args = parser.parse_args()
@@ -83,11 +95,13 @@ def main():
                                cwd=root):
         raise SystemExit("use a clean go2rtc checkout")
     with tempfile.TemporaryDirectory() as tmp:
-        path = overlay(root, Path(tmp), args.test)
-        flags = ["-mod=readonly", "-overlay", str(path), "-tags", "ezviz_live"]
+        path = overlay(root, Path(tmp), args.test, args.registration_v3)
+        tags = "ezviz_live"
+        flags = ["-mod=readonly", "-overlay", str(path), "-tags", tags]
         files = [str(HERE / f) for f in ("main.go", "live.go")]
         if args.test:
-            subprocess.run(["go", "test", *flags, "-run", "^TestMainland(Dynamic|Auth)$",
+            env["CB1_TEST_EXPECT_V3"] = "1" if args.registration_v3 else "0"
+            subprocess.run(["go", "test", *flags, "-run", "^TestMainland(Dynamic|Auth|Route)$",
                             "./pkg/ezviz"], cwd=root, env=env, check=True)
             cmd = ["go", "test", *flags, *files, str(HERE / "live_test.go")]
         else:

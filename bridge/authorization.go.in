@@ -17,8 +17,10 @@ func authHTTP(code int) string {
 		return ""
 	case 401, 403:
 		return "auth_denied"
-	case 404, 405:
-		return "auth_route"
+	case 404:
+		return "auth_not_found"
+	case 405:
+		return "auth_method_not_allowed"
 	case 429:
 		return "auth_limited"
 	}
@@ -145,6 +147,10 @@ func authEnvelope(data []byte) ([]byte, string) {
 }
 
 func authResponse(resp *http.Response, err error) (*http.Response, error) {
+	return checkedAuthResponse(resp, err, false)
+}
+
+func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Response, error) {
 	fail := func(stage string) (*http.Response, error) {
 		mainlandStage(stage)
 		return nil, errors.New(stage)
@@ -169,6 +175,17 @@ func authResponse(resp *http.Response, err error) (*http.Response, error) {
 		return fail("auth_body")
 	}
 	data, stage := authEnvelope(raw)
+	if v3 {
+		if stage == "auth_meta_only" {
+			return fail("auth_registration_only")
+		}
+		if stage == "" {
+			var envelope struct{ Meta json.RawMessage }
+			if json.Unmarshal(raw, &envelope) != nil || len(envelope.Meta) == 0 {
+				return fail("auth_registration_schema")
+			}
+		}
+	}
 	if stage != "" {
 		return fail(stage)
 	}

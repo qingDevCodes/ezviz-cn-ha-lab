@@ -125,7 +125,7 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 ## 国区直播授权的兼容范围
 
-[国区 SDK 的相机票据方法](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L5122)说明用途为云存储片段下载。[设备及服务器信息](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4695)也没有证明能提供直播授权。因此沿用[固定版 go2rtc 的授权请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/api.go#L235)，未增加备用接口、重定向、自动重新登录或重试。国区实际支持情况待确认。
+[国区 SDK 的相机票据方法](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L5122)说明用途为云存储片段下载。[设备及服务器信息](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4695)也没有证明能提供直播授权。默认构建沿用[固定版 go2rtc 的授权请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/api.go#L235)，可以在构建时另选下文的注册候选。两种配置均不自动换路、跟随重定向、重新登录或重试。国区实际支持情况待确认。
 
 [响应适配器](bridge/authorization.go.in)仅针对已有的国区 P2P 配置请求。兼容数字 0 和字符串 "0" 两种 resultCode 写法。响应若携带 meta.code，须同时为 200。只有 meta.code、授权字段缺失、重复字段或相互矛盾的状态一律停止。保留上游授权校验。此格式兼容仅经合成数据检查，没有证据表明真实服务一定返回数字 0。
 
@@ -133,7 +133,7 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | --- | --- |
 | stream_authorization / auth_request | 进入授权流程 / 开始调用传输层，尚不能确认服务器收到请求 |
 | auth_transport / auth_timeout | 请求传输失败或超时 |
-| auth_redirect / auth_route | 重定向被拦截 / HTTP 404 或 405 |
+| auth_redirect / auth_route | 重定向被拦截 / 旧版合并报告 HTTP 404 或 405 |
 | auth_denied / auth_limited | HTTP 或业务码 401、403 / 429，不自动重试 |
 | auth_service / auth_http | HTTP 5xx / 其他未接受的 HTTP 状态 |
 | auth_body / auth_json | 读取失败、超过 1 MiB / 非预期 JSON |
@@ -144,3 +144,31 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | session_create | 已离开授权阶段，开始创建会话。不能据此认定画面可用 |
 
 用 build.py 的 --test 可对合成响应和内存替身运行离线检查。诊断只输出固定名称，禁止记录原始请求、响应正文、授权字段及异常文本。旧记录无法回填新阶段。必须将 Go 程序和 Python 诊断模块一起更新。
+
+## v3 会话注册候选
+
+**现状**　旧版 auth_route 只说明曾收到 HTTP 404 或 405。旧摘要无法区分这两种状态，也不能推断国区账号权限或具体机型是否支持直播。
+
+在 tarasifua/ezviz_rtsp 2.4.0 随附的 Python 客户端中，[接口定义](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/cloud/endpoints.py#L100)和[会话注册实现](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/cloud/operations/settings.py#L1181)给出了 v3 注册请求。该项目使用此操作准备部分设备的 LAN/P2P 会话。未找到它能为大陆个人账号提供 go2rtc 全部直播配置的证据。国区 SDK 的设备信息查询和录像票据也不能证明具有此能力。
+
+[本仓库适配器](bridge/route.go.in)仅在构建时显式选择 v3 才会改变授权请求。使用固定的国区 HTTPS 主机、POST 和表单方式提交当前会话，禁止把会话写进 URL。不会先调用旧路径，也不会在错误后更换路径或方法。该请求可能改变服务端的会话注册状态。默认构建仍沿用 go2rtc 原路径。
+
+| 阶段 | 含义 |
+| --- | --- |
+| auth_original / auth_registration_v3 | 实际选用原路径或 v3 注册路径 |
+| auth_not_found | HTTP 404，当前请求的资源未找到或服务端不公开 |
+| auth_method_not_allowed | HTTP 405，服务端不接受当前请求方法 |
+| auth_route_blocked | 本地请求不符合固定路由约束，停止发送 |
+| auth_registration_only | 仅返回注册成功状态，没有 go2rtc 所需的结果码，不进入媒体建链 |
+| auth_registration_schema | 缺少 v3 预期的通用状态，停止处理 |
+
+候选构建同时要求明确的 v3 成功状态和原有的直播授权响应。不会凭注册成功补造授权内容。合成样本验证了请求选择、表单编码、拒绝、状态冲突和不重试逻辑，未验证真实服务返回两种结果的组合。
+
+可用下列命令进行离线检查和单独编译。二者都不会启动真实播放，依赖准备同上。
+
+~~~sh
+python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --test
+python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --out ./cb1-bridge-v3
+~~~
+
+请同时更新 Python 诊断模块。不要将账号、会话、响应正文、设备日志或本地构建产物提交到仓库。
