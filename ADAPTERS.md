@@ -127,7 +127,7 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 [国区 SDK 的相机票据方法](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L5122)说明用途为云存储片段下载。[设备及服务器信息](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4695)也没有证明能提供直播授权。默认构建沿用[固定版 go2rtc 的授权请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/api.go#L235)，可以在构建时另选下文的注册候选。两种配置均不自动换路、跟随重定向、重新登录或重试。国区实际支持情况待确认。
 
-[响应适配器](bridge/authorization.go.in)仅针对已有的国区 P2P 配置请求。兼容数字 0 和字符串 "0" 两种 resultCode 写法。响应若携带 meta.code，须同时为 200。只有 meta.code、授权字段缺失、重复字段或相互矛盾的状态一律停止。保留上游授权校验。此格式兼容仅经合成数据检查，没有证据表明真实服务一定返回数字 0。
+[响应适配器](bridge/authorization.go.in)默认处理原有 P2P 配置请求。下文另列显式选择 v3 时的规则。兼容数字 0 和字符串 "0" 两种 resultCode 写法。响应若携带 meta.code，须同时为 200。只有 meta.code、授权字段缺失、重复字段或相互矛盾的状态一律停止。保留上游授权校验。此格式兼容仅经合成数据检查，没有证据表明真实服务一定返回数字 0。
 
 | 最后阶段 | 可以判断的范围 |
 | --- | --- |
@@ -164,7 +164,11 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | auth_registration_only | 顶层只有 meta 注册回执 |
 | auth_registration_empty / auth_registration_shape | data 为空或类型不符合预期 |
 | auth_registration_extra | 有其他字段，未识别出可用的授权结构 |
-| auth_config_no_status | 存在配置字段但缺少对应的 resultCode |
+| auth_config_no_status | 单层 data 内有配置字段但缺少对应的 resultCode |
+| auth_native_config | 同层 v3 配置通过格式检查，尚未证明可以播放 |
+| auth_native_servers_only | 只有服务列表字段，缺少配置主体 |
+| auth_native_fields / auth_native_format | 配置字段缺失、类型不符或数组格式不符 |
+| auth_native_servers | 服务列表格式不符合上游要求 |
 | auth_conflict | 状态冲突或授权层级不明确，停止处理 |
 | auth_registration_schema | 缺少 v3 预期的通用状态，停止处理 |
 
@@ -172,7 +176,13 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 旧版在通用状态成功但顶层没有 resultCode 时即报告 auth_registration_only，历史结果无法判定是否含有嵌套配置。新版仅在外层为 meta 和 data 两项时尝试解析单层 data，要求内层明确返回 resultCode 为 0 并通过原有配置校验。该结构是兼容性假设，仅用合成数据验证。登录阶段是否要求验证码与直播授权分别判断。
 
-候选构建同时要求明确的 v3 成功状态和原有的直播授权响应。不会凭注册成功补造授权内容。合成样本验证了请求选择、表单编码、拒绝、状态冲突和不重试逻辑，未验证真实服务返回两种结果的组合。
+### v3 原生状态候选
+
+[国区客户端的通用成功判断](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L700)支持数字 meta.code 为 200。[参考注册操作](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/cloud/operations/settings.py#L1181)使用通用成功检查。两处代码均不能证明具体型号能直播。
+
+仅在显式选择 v3 且顶层没有 resultCode 时，适配器检查顶层数字 meta.code 为 200、同层 secret 结构和可选服务列表。缺少字段、未知顶层字段、重复键、跨层拼接或冲突状态均停止。存在 resultCode 时仍按原规则检查，不以通用成功覆盖拒绝。旧版 auth_config_no_status 无法区分只有服务列表、顶层完整配置和嵌套配置。
+
+构建时仅在临时覆盖层中修改已核对摘要的上游解析器，直接读取原始状态，不补写 resultCode。模拟测试覆盖单次请求和上游解析器，未验证真实响应。后续验收应依次区分配置解析、会话建立和连续视频帧交付。仅记录固定诊断标记，不记录响应正文。
 
 可用下列命令进行离线检查和单独编译。二者都不会启动真实播放，依赖准备同上。
 

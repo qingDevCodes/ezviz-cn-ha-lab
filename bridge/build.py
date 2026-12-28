@@ -45,6 +45,23 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     extension = work / "mainland.go"
     extension.write_bytes((HERE / "mainland.go.in").read_bytes())
     mapping = {str(source): str(modified), str(pkg / extension.name): str(extension)}
+    if registration:
+        # Decode the native success field directly, preserving the original
+        # JSON. The transport already validated the full v3 configuration.
+        api = pkg / "api.go"
+        text = api.read_text(encoding="utf-8")
+        digest = "a60c090c42e58f3b5f09656e9be96e9ae9c93106887afa1c940e49b5eff5ff84"
+        field = 'ServerInfos []apiServer '
+        check = 'if out.ResultCode != "0" || out.Secret.Data == "" {'
+        if (hashlib.sha256(text.encode()).hexdigest() != digest or
+                text.count(field) != 1 or text.count(check) != 1):
+            raise SystemExit("unexpected go2rtc P2P response decoder")
+        text = text.replace(field, 'Meta struct{ Code json.Number }\n\t\t' + field)
+        text = text.replace(check, '_, checked := a.http.Transport.(mainlandTransport)\n\tnative := checked && out.ResultCode == "" && out.Meta.Code.String() == "200"\n'
+                            '\tif (!native && out.ResultCode != "0") || out.Secret.Data == "" {')
+        adapted = work / "api.go"
+        adapted.write_text(text, encoding="utf-8")
+        mapping[str(api)] = str(adapted)
     resources = work / "mainland_resources.go"
     resources.write_bytes((HERE / "resources.go.in").read_bytes())
     mapping[str(pkg / resources.name)] = str(resources)

@@ -194,6 +194,63 @@ func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Respons
 	return copyResp, nil
 }
 
+// Native v3 success is numeric meta.code=200. Only accept a complete,
+// same-level configuration. No guesses about wrappers or extra status fields.
+func nativeConfig(root map[string]json.RawMessage) string {
+	for k := range root {
+		switch k {
+		case "meta", "secret", "serverInfos":
+		default:
+			return "auth_registration_extra"
+		}
+	}
+	var meta map[string]json.RawMessage
+	if json.Unmarshal(root["meta"], &meta) != nil || string(meta["code"]) != "200" {
+		return "auth_registration_schema"
+	}
+	for k := range meta {
+		if k != "code" && k != "message" && k != "moreInfo" {
+			return "auth_registration_extra"
+		}
+	}
+	if root["secret"] == nil {
+		return "auth_native_servers_only"
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(root["secret"], &fields) != nil || len(fields) != 3 ||
+		fields["version"] == nil || fields["saltIndex"] == nil || fields["data"] == nil {
+		return "auth_native_fields"
+	}
+	var cfg struct {
+		Version, SaltIndex *uint8
+		Data               string
+	}
+	if json.Unmarshal(root["secret"], &cfg) != nil || cfg.Version == nil || cfg.SaltIndex == nil {
+		return "auth_native_fields"
+	}
+	var parts []*int
+	if json.Unmarshal([]byte(cfg.Data), &parts) != nil || len(parts) != 32 {
+		return "auth_native_format"
+	}
+	for _, v := range parts {
+		if v == nil || *v < -128 || *v > 255 {
+			return "auth_native_format"
+		}
+	}
+	if root["serverInfos"] != nil {
+		var servers []apiServer
+		if json.Unmarshal(root["serverInfos"], &servers) != nil || servers == nil {
+			return "auth_native_servers"
+		}
+		for _, s := range servers {
+			if net.ParseIP(s.IP) == nil || s.Port < 1 || s.Port > 65535 {
+				return "auth_native_servers"
+			}
+		}
+	}
+	return ""
+}
+
 // registrationEnvelope distinguishes a successful registration from an
 // explicit playback result. Never combine statuses and payloads across levels.
 func registrationEnvelope(raw []byte) ([]byte, string) {
@@ -229,7 +286,14 @@ func registrationEnvelope(raw []byte) ([]byte, string) {
 		return nil, "auth_registration_only"
 	}
 	if root["secret"] != nil || root["serverInfos"] != nil {
-		return nil, "auth_config_no_status"
+		if root["data"] != nil {
+			return nil, "auth_conflict"
+		}
+		if reason := nativeConfig(root); reason != "" {
+			return nil, reason
+		}
+		mainlandStage("auth_native_config")
+		return raw, ""
 	}
 	// Experimental compatibility with exactly one wrapper in the same
 	// response. No recursive search and no extra HTTP requests.

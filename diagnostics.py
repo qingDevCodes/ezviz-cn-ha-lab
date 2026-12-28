@@ -11,6 +11,8 @@ MARKERS = {("cb1/" + stage).encode(): stage for stage in (
     "auth_denied", "auth_route", "auth_limited", "auth_service", "auth_http",
     "auth_body", "auth_json", "auth_schema", "auth_rejected", "auth_meta_only",
     "auth_payload", "auth_response", "auth_device_check", "auth_server_check",
+    "auth_native_config", "auth_native_servers_only", "auth_native_fields",
+    "auth_native_format", "auth_native_servers",
     "auth_registration_ok", "auth_config_top", "auth_config_nested",
     "auth_config_no_status", "auth_registration_extra", "auth_registration_shape",
     "auth_registration_empty", "auth_conflict",
