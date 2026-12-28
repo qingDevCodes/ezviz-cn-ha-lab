@@ -45,6 +45,24 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["result"], "lookup_connection")
         self.assertEqual(result["units"], 0)
 
+    async def test_registration_shape(self):
+        events = (b"cb1/auth_registration_ok\ncb1/shape/branch/native_meta\n"
+                  b"cb1/shape/meta/timestamp/number\n" * 2 +
+                  b"cb1/shape/root/other/string\ncb1/shape/root/private/string\n"
+                  b"cb1/shape/root/meta/private\ncb1/shape/private/code/number\n"
+                  b"cb1/shape/secret/data/string=private\ncb1/auth_registration_extra\n")
+        report = await self.attempt(events=events)
+        self.assertEqual(report["result"], "auth_registration_extra")
+        self.assertEqual(report["registration_branch"], "native_meta")
+        self.assertEqual(report["registration_fields"], [
+            dict(scope="meta", name="timestamp", type="number"),
+            dict(scope="root", name="other", type="string")])
+        self.assertNotIn("private", str(report))
+        for invalid in (events + b"cb1/auth_denied\n",
+                        events + b"cb1/shape/branch/inner\n",
+                        b"cb1/auth_registration_extra\n"):
+            self.assertNotIn("registration_fields", await self.attempt(events=invalid))
+
     async def test_no_evidence(self):
         self.assertEqual((await self.attempt())["result"], "no_bridge_evidence")
 

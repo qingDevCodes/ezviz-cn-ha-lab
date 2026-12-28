@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -178,6 +179,11 @@ func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Respons
 	var stage string
 	if v3 {
 		data, stage = registrationEnvelope(raw)
+		if stage == "auth_registration_extra" {
+			for _, marker := range registrationShape(raw) {
+				mainlandStage(marker)
+			}
+		}
 	} else {
 		data, stage = authEnvelope(raw)
 	}
@@ -192,6 +198,77 @@ func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Respons
 	copyResp.Header.Del("Content-Length")
 	mainlandStage("auth_response")
 	return copyResp, nil
+}
+
+// Only called for an already validated but unrecognized registration.
+// Emit fixed vocabulary only. Never interpolate keys, values or array items.
+func registrationShape(raw []byte) []string {
+	object := func(b []byte) map[string]json.RawMessage {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(b, &m) != nil {
+			return nil
+		}
+		return m
+	}
+	root := object(raw)
+	if root == nil {
+		return nil
+	}
+	branch := "wrapper"
+	if root["secret"] != nil || root["serverInfos"] != nil {
+		branch = "native_meta"
+		for k := range root {
+			if k != "secret" && k != "serverInfos" && k != "meta" {
+				branch = "native_root"
+				break
+			}
+		}
+	} else if root["data"] != nil && len(root) == 2 {
+		branch = "inner"
+	}
+	seen := map[string]bool{"shape/branch/" + branch: true}
+	describe := func(scope string, obj map[string]json.RawMessage, names string) {
+		allowed := strings.Fields(names)
+		for k, v := range obj {
+			name := "other"
+			for _, candidate := range allowed {
+				if k == candidate {
+					name = candidate
+					break
+				}
+			}
+			kind := "number"
+			switch bytes.TrimSpace(v)[0] {
+			case '{':
+				kind = "object"
+			case '[':
+				kind = "array"
+			case '"':
+				kind = "string"
+			case 't', 'f':
+				kind = "boolean"
+			case 'n':
+				kind = "null"
+			}
+			seen["shape/"+scope+"/"+name+"/"+kind] = true
+		}
+	}
+	const config = "meta data secret serverInfos resultCode resultDes code message status success error result config p2p p2pConfig serverInfo servers version timestamp"
+	const meta = "code message moreInfo status success error timestamp version"
+	const fields = "data version saltIndex"
+	inner := object(root["data"])
+	describe("root", root, config)
+	describe("meta", object(root["meta"]), meta)
+	describe("secret", object(root["secret"]), fields)
+	describe("data", inner, config)
+	describe("data.meta", object(inner["meta"]), meta)
+	describe("data.secret", object(inner["secret"]), fields)
+	out := make([]string, 0, len(seen))
+	for marker := range seen {
+		out = append(out, marker)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Native v3 success is numeric meta.code=200. Only accept a complete,

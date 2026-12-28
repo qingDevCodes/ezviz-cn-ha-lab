@@ -11,6 +11,26 @@ import (
 )
 
 func TestMainlandAuth(t *testing.T) {
+	for _, tc := range []struct{ raw, branch string }{
+		{`{"meta":{"code":200},"secret":null,"timestamp":123}`, "native_root"},
+		{`{"meta":{"code":200,"timestamp":123},"serverInfos":[]}`, "native_meta"},
+		{`{"meta":{"code":200},"data":{"result":true}}`, "inner"},
+		{`{"meta":{"code":200},"unexpected":{}}`, "wrapper"},
+	} {
+		raw := []byte(tc.raw)
+		if data, reason := registrationEnvelope(raw); reason != "auth_registration_extra" || data != nil {
+			t.Fatal("unexpected acceptance")
+		}
+		markers := registrationShape(raw)
+		if len(markers) == 0 || markers[0] != "shape/branch/"+tc.branch {
+			t.Fatal("incorrect branch")
+		}
+	}
+	raw := []byte(`{"meta":{"code":200,"message":"sensitive"},"sensitive":true,"another":false,"serverInfos":[{"ip":"sensitive"}],"secret":{"data":"sensitive","saltIndex":null},"timestamp":123}`)
+	want := "shape/branch/native_root shape/meta/code/number shape/meta/message/string shape/root/meta/object shape/root/other/boolean shape/root/secret/object shape/root/serverInfos/array shape/root/timestamp/number shape/secret/data/string shape/secret/saltIndex/null"
+	if strings.Join(registrationShape(raw), " ") != want {
+		t.Fatal("unexpected field, value or duplicate in shape")
+	}
 	for _, tc := range []struct{ body, stage string }{
 		{`{"resultCode":"0","secret":{"data":"synthetic"}}`, ""},
 		{`{"resultCode":0,"secret":{"data":"synthetic"},"meta":{"code":"200"}}`, ""},

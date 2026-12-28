@@ -31,6 +31,21 @@ MARKERS = {("cb1/" + stage).encode(): stage for stage in (
 )}
 
 
+# Only exact, precomputed lines are retained, even if the child emits arbitrary text.
+_CONFIG = "meta data secret serverInfos resultCode resultDes code message status success error result config p2p p2pConfig serverInfo servers version timestamp other"
+_META = "code message moreInfo status success error timestamp version other"
+_SECRET = "data version saltIndex other"
+SHAPES = {
+    f"cb1/shape/{scope}/{name}/{kind}".encode(): (scope, name, kind)
+    for scope, names in (("root", _CONFIG), ("data", _CONFIG), ("meta", _META),
+                         ("data.meta", _META), ("secret", _SECRET), ("data.secret", _SECRET))
+    for name in names.split()
+    for kind in ("object", "array", "string", "number", "boolean", "null")
+}
+BRANCHES = {f"cb1/shape/branch/{b}".encode(): b
+            for b in ("native_root", "native_meta", "wrapper", "inner")}
+
+
 @dataclass
 class Diagnostics:
     phase: str = "idle"
@@ -45,10 +60,22 @@ class Diagnostics:
     forced_stop: bool = False
     cleanup_failed: bool = False
 
+    registration_fields: tuple = ()
+    registration_branch: str = ""
+
     def child_output(self, data):
+        self.registration_fields = ()
+        self.registration_branch = ""
         if isinstance(data, bytes):
             self.stages = tuple(dict.fromkeys(
                 MARKERS[line] for line in data.splitlines() if line in MARKERS))
+            if self.stages[-1:] == ("auth_registration_extra",):
+                lines = data.splitlines()
+                branches = {BRANCHES[line] for line in lines if line in BRANCHES}
+                if len(branches) == 1:
+                    self.registration_branch = branches.pop()
+                    self.registration_fields = tuple(sorted({SHAPES[line] for line in lines
+                                                             if line in SHAPES}))
 
     def finish(self, start):
         self.elapsed_ms = int((monotonic() - start) * 1000)
@@ -73,7 +100,12 @@ class Diagnostics:
             result = self.stages[-1]
         else:
             result = "no_bridge_evidence"
-        return dict(result=result, stop=state, stages=list(self.stages),
+        report = dict(result=result, stop=state, stages=list(self.stages),
                     codec=self.codec, units=self.units, packets=self.packets,
                     frames=self.frames, displayed=self.displayed, elapsed_ms=self.elapsed_ms,
                     forced_stop=self.forced_stop, cleanup_failed=self.cleanup_failed)
+        if self.registration_branch:
+            report["registration_branch"] = self.registration_branch
+            report["registration_fields"] = [
+                dict(scope=s, name=n, type=t) for s, n, t in self.registration_fields]
+        return report

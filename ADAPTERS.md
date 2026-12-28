@@ -184,6 +184,21 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 构建时仅在临时覆盖层中修改已核对摘要的上游解析器，直接读取原始状态，不补写 resultCode。模拟测试覆盖单次请求和上游解析器，未验证真实响应。后续验收应依次区分配置解析、会话建立和连续视频帧交付。仅记录固定诊断标记，不记录响应正文。
 
+### 注册响应字段诊断
+
+仅当 v3 返回 auth_registration_extra 时，配套的 Python 摘要增加 registration_branch 和 registration_fields。原有错误码和停止行为不变，未增加云请求。旧摘要无法追溯响应结构。
+
+| registration_branch | 停止位置 |
+| --- | --- |
+| native_root | 顶层出现 secret 或 serverInfos，同时存在原生格式预期以外的字段 |
+| native_meta | 原生格式的 meta 含未支持字段 |
+| wrapper | 顶层不符合单层 data 包装要求 |
+| inner | data 为对象，但未识别出受支持的配置或结果码 |
+
+每项仅含 scope、name、type。例如合成样例中 meta 下的 timestamp 类型为 number。允许的层级为 root、meta、data、data.meta、secret 和 data.secret。类型取 JSON 六类之一。字段仅使用固定协议名称，未知名称合并为 other，同层同名同类型去重。诊断词表比可接受的授权字段更宽，显示名称不意味着允许该响应通过。
+
+Go 输出和 Python 摘要分别使用白名单。不会保存原始键名、字段值、数组元素、地址、标识符、响应正文或其哈希。分支不唯一或缺失时省略字段详情。不得根据 other 猜测授权结果。只用合成响应验证，识别实际分支需另行授权后再运行一次新版。
+
 可用下列命令进行离线检查和单独编译。二者都不会启动真实播放，依赖准备同上。
 
 ~~~sh
