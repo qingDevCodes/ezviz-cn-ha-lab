@@ -1,0 +1,6 @@
+//go:build !ezviz_live
+
+package main
+
+// The default build cannot contact any account or camera.
+func dial(string) (stream, error) { return nil, invalid }

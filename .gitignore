@@ -5,3 +5,5 @@ __pycache__/
 *.mkv
 *.log
 .env*
+/cb1-bridge
+/cb1-bridge.exe
