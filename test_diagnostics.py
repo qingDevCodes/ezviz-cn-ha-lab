@@ -64,13 +64,21 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("registration_fields", await self.attempt(events=invalid))
 
     async def test_root_detail(self):
-        events = (b"cb1/shape/branch/native_root\ncb1/shape/count/root/2\n"
+        events = (b"cb1/shape/branch/native_root\ncb1/shape/count/root/3\n"
                   b"cb1/shape/count/secret/1\ncb1/shape/reject/extra_count\n"
                   b"cb1/auth_registration_extra\n")
         report = await self.attempt(events=events)
         self.assertEqual(report["result"], "auth_registration_extra")
         self.assertEqual(report["registration_rejection"], "extra_count")
-        self.assertEqual(report["registration_extra_counts"], dict(root=2, secret=1))
+        self.assertEqual(report["registration_extra_counts"], dict(root=3, secret=1))
+        two = events.replace(b"root/3", b"root/2")
+        for reason in ("name_format", "name_reserved", "not_null"):
+            detail = await self.attempt(events=two.replace(b"extra_count", reason.encode()))
+            self.assertEqual(detail["registration_extra_counts"], dict(root=2, secret=1))
+            self.assertEqual(detail["registration_rejection"], reason)
+        accepted = await self.attempt(events=b"cb1/auth_native_extension_2_1\ncb1/auth_native_config\n")
+        self.assertIn("auth_native_extension_2_1", accepted["stages"])
+        self.assertNotIn("registration_rejection", accepted)
         for invalid in (events + b"cb1/shape/count/root/1\n",
                         events.replace(b"extra_count", b"private"),
                         events.replace(b"extra_count", b"name_format"),

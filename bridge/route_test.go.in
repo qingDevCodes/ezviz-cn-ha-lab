@@ -18,6 +18,7 @@ func TestMainlandRoute(t *testing.T) {
 	body := `{"meta":{"code":200},"secret":{"version":1,"saltIndex":0,"data":"[` + strings.Repeat("0,", 31) + `1]"}}`
 	extended := strings.Replace(body, `"secret":{`, `"serverInfos":[],"optional":null,"secret":{"revision":2,`, 1)
 	extended = strings.Replace(extended, "200", `200,"message":"synthetic","moreInfo":null`, 1)
+	two := strings.Replace(extended, `"optional":null`, `"optional":null,"more":null`, 1)
 	for _, tc := range []struct {
 		raw  string
 		want string
@@ -32,7 +33,19 @@ func TestMainlandRoute(t *testing.T) {
 		{strings.Replace(extended, "optional", "META", 1), "auth_schema"},
 		{strings.Replace(extended, "optional", "errorCode", 1), "auth_registration_extra"},
 		{strings.Replace(extended, `"optional":null`, `"optional":0`, 1), "auth_registration_extra"},
-		{strings.Replace(extended, `"optional":null`, `"optional":null,"more":null`, 1), "auth_registration_extra"},
+		{two, ""},
+		{strings.Replace(two, "200", "403", 1), "auth_denied"},
+		{strings.Replace(two, "200", "429", 1), "auth_limited"},
+		{strings.Replace(two, `"more":null`, `"resultCode":403`, 1), "auth_denied"},
+		{strings.Replace(two, `"more":null`, `"data":{}`, 1), "auth_conflict"},
+		{strings.Replace(two, `"more":null`, `"OPTIONAL":null`, 1), "auth_schema"},
+		{strings.Replace(two, `"optional":null`, `"optional":false`, 1), "auth_registration_extra"},
+		{strings.Replace(two, `"revision":2,`, "", 1), "auth_native_fields"},
+		{strings.Replace(two, `"revision":2`, `"revision":2,"other":3`, 1), "auth_native_fields"},
+		{strings.Replace(two, `"revision":2`, `"revision":"2"`, 1), "auth_native_fields"},
+		{strings.Replace(two, "revision", "authStatus", 1), "auth_native_fields"},
+		{strings.Replace(two, "[0,", "[", 1), "auth_native_format"},
+		{strings.Replace(two, "[]", "[{}]", 1), "auth_native_servers"},
 		{strings.Replace(extended, `"optional":null,`, "", 1), "auth_native_fields"},
 		{strings.Replace(extended, `"revision":2,`, "", 1), "auth_native_fields"},
 		{strings.Replace(extended, "revision", "auth_status", 1), "auth_native_fields"},
@@ -62,7 +75,7 @@ func TestMainlandRoute(t *testing.T) {
 			t.Fatalf("native classification: got %s, want %s", why, tc.want)
 		}
 	}
-	for _, body := range []string{body, extended} {
+	for _, body := range []string{body, extended, two} {
 		for _, checked := range []bool{false, true} {
 			api := newAPIClient("https://api.ys7.com")
 			api.sessionID = "synthetic"

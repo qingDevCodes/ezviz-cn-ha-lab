@@ -15,7 +15,10 @@ func TestMainlandAuth(t *testing.T) {
 		t.Fatal("unbounded count")
 	}
 	for _, tc := range []struct{ suffix, root, secret, reason string }{
-		{`"serverInfos":[],"secret":{"data":"","version":1,"saltIndex":0,"x":1,"y":1},"x":null,"y":null`, "2", "2", "extra_count"},
+		{`"serverInfos":[],"secret":{"data":"","version":1,"saltIndex":0,"x":1,"y":1},"x":null,"y":null,"z":null`, "3", "2", "extra_count"},
+		{`"serverInfos":[],"secret":{"revision":2},"x":null,"y":0`, "2", "1", "not_null"},
+		{`"serverInfos":[],"secret":{"revision":2},"x":null,"status":null`, "2", "1", "name_reserved"},
+		{`"serverInfos":[],"secret":{"revision":2},"x":null,"bad-key":null`, "2", "1", "name_format"},
 		{`"serverInfos":[],"secret":{"x":1},"private-id":null`, "1", "1", "name_format"},
 		{`"serverInfos":[],"secret":{},"auth_Status":null`, "1", "0", "name_reserved"},
 		{`"serverInfos":[],"secret":{},"optional":"private"`, "1", "0", "not_null"},

@@ -312,22 +312,24 @@ func extensionRejection(k string) string {
 }
 
 // Count before shape deduplication. Report only a fixed reason, never a key.
-// Examine an individual extension only when there is exactly one.
+// Check both names in a stable order, independent of Go map iteration.
 func checkNativeRoot(root map[string]json.RawMessage) (int, string) {
-	var name string
+	var names [2]string
 	count := 0
 	for k := range root {
 		switch k {
 		case "meta", "secret", "serverInfos":
 			continue
 		}
-		name = k
+		if count < len(names) {
+			names[count] = k
+		}
 		count++
 	}
 	switch {
 	case count == 0:
 		return 0, ""
-	case count != 1:
+	case count > len(names):
 		return count, "extra_count"
 	case root["meta"] == nil:
 		return count, "missing_meta"
@@ -336,11 +338,16 @@ func checkNativeRoot(root map[string]json.RawMessage) (int, string) {
 	case root["serverInfos"] == nil:
 		return count, "missing_servers"
 	}
-	if reason := extensionRejection(name); reason != "" {
-		return count, reason
+	sort.Strings(names[:count])
+	for _, name := range names[:count] {
+		if reason := extensionRejection(name); reason != "" {
+			return count, reason
+		}
 	}
-	if string(root[name]) != "null" {
-		return count, "not_null"
+	for _, name := range names[:count] {
+		if string(root[name]) != "null" {
+			return count, "not_null"
+		}
 	}
 	return count, ""
 }
@@ -367,10 +374,7 @@ func nativeFieldsOK(fields map[string]json.RawMessage, extended bool) bool {
 	return false
 }
 
-func nativeConfig(root map[string]json.RawMessage) string {
-	if _, reason := checkNativeRoot(root); reason != "" {
-		return "auth_registration_extra"
-	}
+func nativeConfig(root map[string]json.RawMessage, extended bool) string {
 	var meta map[string]json.RawMessage
 	if json.Unmarshal(root["meta"], &meta) != nil || string(meta["code"]) != "200" {
 		return "auth_registration_schema"
@@ -384,7 +388,7 @@ func nativeConfig(root map[string]json.RawMessage) string {
 		return "auth_native_servers_only"
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(root["secret"], &fields) != nil || !nativeFieldsOK(fields, len(root) == 4) {
+	if json.Unmarshal(root["secret"], &fields) != nil || !nativeFieldsOK(fields, extended) {
 		return "auth_native_fields"
 	}
 	var cfg struct {
@@ -455,11 +459,18 @@ func registrationEnvelope(raw []byte) ([]byte, string) {
 		if root["data"] != nil {
 			return nil, "auth_conflict"
 		}
-		if reason := nativeConfig(root); reason != "" {
+		count, rejection := checkNativeRoot(root)
+		if rejection != "" {
+			return nil, "auth_registration_extra"
+		}
+		if reason := nativeConfig(root, count > 0); reason != "" {
 			return nil, reason
 		}
-		if len(root) == 4 {
+		switch count {
+		case 1:
 			mainlandStage("auth_native_extension_pair")
+		case 2:
+			mainlandStage("auth_native_extension_2_1")
 		}
 		mainlandStage("auth_native_config")
 		return raw, ""
