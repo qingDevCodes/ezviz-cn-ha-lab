@@ -39,5 +39,9 @@ func (t mainlandTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		req.URL.User != nil || req.Header.Get("sessionId") == "" {
 		return nil, errors.New("invalid mainland API request")
 	}
+	if req.Method == http.MethodPost && req.URL.Path == "/api/p2p/configurations" {
+		mainlandStage("auth_request")
+		return authResponse(t.next.RoundTrip(req))
+	}
 	return t.next.RoundTrip(req)
 }

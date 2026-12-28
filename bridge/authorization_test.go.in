@@ -1,0 +1,54 @@
+package ezviz
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestMainlandAuth(t *testing.T) {
+	for _, tc := range []struct{ body, stage string }{
+		{`{"resultCode":"0","secret":{"data":"synthetic"}}`, ""},
+		{`{"resultCode":0,"secret":{"data":"synthetic"},"meta":{"code":"200"}}`, ""},
+		{`{"resultCode":0,"meta":{"code":403},"secret":{"data":"synthetic"}}`, "auth_denied"},
+		{`{"resultCode":"401"}`, "auth_denied"},
+		{`{"meta":{"code":429}}`, "auth_limited"},
+		{`{"resultCode":1013}`, "auth_rejected"},
+		{`{"resultCode":0}`, "auth_payload"},
+		{`{"meta":{"code":200},"ticketInfo":{}}`, "auth_meta_only"},
+		{`{"resultCode":403,"resultCode":0,"secret":{"data":"synthetic"}}`, "auth_schema"},
+		{`{"resultCode":false}`, "auth_schema"},
+		{`{"resultCode":null}`, "auth_schema"},
+		{`{"resultCode":"00"}`, "auth_schema"},
+		{`<html>`, "auth_json"},
+	} {
+		data, stage := authEnvelope([]byte(tc.body))
+		if stage != tc.stage {
+			t.Fatalf("unexpected classification %q", stage)
+		}
+		if stage == "" {
+			var out struct {
+				ResultCode string
+				Secret     struct{ Data string }
+			}
+			if json.Unmarshal(data, &out) != nil || out.ResultCode != "0" || out.Secret.Data != "synthetic" {
+				t.Fatal("unexpected normalization")
+			}
+		}
+	}
+	for code, want := range map[int]string{301: "auth_redirect", 401: "auth_denied", 404: "auth_route", 405: "auth_route", 429: "auth_limited", 500: "auth_service", 400: "auth_http"} {
+		resp := &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("private"))}
+		if _, err := authResponse(resp, nil); err == nil || err.Error() != want {
+			t.Fatal("HTTP classification")
+		}
+	}
+	for err, want := range map[error]string{context.DeadlineExceeded: "auth_timeout", errors.New("private"): "auth_transport"} {
+		if _, got := authResponse(nil, err); got == nil || got.Error() != want {
+			t.Fatal("transport classification")
+		}
+	}
+}

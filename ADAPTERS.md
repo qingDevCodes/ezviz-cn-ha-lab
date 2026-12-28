@@ -60,7 +60,7 @@ summary = factory.diagnostics.report(player.state)
 | --- | --- |
 | import / spawn / handoff | 本地依赖、进程启动或会话交接阶段 |
 | request / offline_build / session_format | 收到启动请求、禁用网络的构建或会话格式检查 |
-| device_lookup / stream_authorization | 查询设备或获取播放授权，尚未确认连接建立 |
+| device_lookup / stream_authorization | 查询设备或开始授权。旧版在此处结束时不能区分云端与本地失败 |
 | lookup_request / lookup_transport / lookup_http / lookup_body | 请求构建、传输、HTTP 状态或响应读取异常 |
 | lookup_denied / lookup_rejected | HTTP 或业务层拒绝，未尝试重登 |
 | lookup_json / lookup_schema / lookup_target | 响应结构不符，或首批设备未唯一匹配 |
@@ -122,3 +122,25 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 动态模式不增加查询或自动重连。上游一次会话内部可能发送多个协商报文。只有候选端口而没有回连时不会继续发起播放。此策略可能排除只能经中继播放的设备。没有新增电池唤醒、保活任务或设备配置修改。
 
 离线覆盖包括缺失端口进入模拟授权、候选与对端匹配、无回连超时、禁止向空端口发送。按上文运行解析样例和 build.py 的 --test 即可。未验证国行 CB1 的实际协商、唤醒和解码能力。使用新版需重新构建 Go 端并同步 Python 诊断模块。
+
+## 国区直播授权的兼容范围
+
+[国区 SDK 的相机票据方法](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L5122)说明用途为云存储片段下载。[设备及服务器信息](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4695)也没有证明能提供直播授权。因此沿用[固定版 go2rtc 的授权请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/api.go#L235)，未增加备用接口、重定向、自动重新登录或重试。国区实际支持情况待确认。
+
+[响应适配器](bridge/authorization.go.in)仅针对已有的国区 P2P 配置请求。兼容数字 0 和字符串 "0" 两种 resultCode 写法。响应若携带 meta.code，须同时为 200。只有 meta.code、授权字段缺失、重复字段或相互矛盾的状态一律停止。保留上游授权校验。此格式兼容仅经合成数据检查，没有证据表明真实服务一定返回数字 0。
+
+| 最后阶段 | 可以判断的范围 |
+| --- | --- |
+| stream_authorization / auth_request | 进入授权流程 / 开始调用传输层，尚不能确认服务器收到请求 |
+| auth_transport / auth_timeout | 请求传输失败或超时 |
+| auth_redirect / auth_route | 重定向被拦截 / HTTP 404 或 405 |
+| auth_denied / auth_limited | HTTP 或业务码 401、403 / 429，不自动重试 |
+| auth_service / auth_http | HTTP 5xx / 其他未接受的 HTTP 状态 |
+| auth_body / auth_json | 读取失败、超过 1 MiB / 非预期 JSON |
+| auth_schema / auth_meta_only | 状态结构不兼容或重复字段 / 只有通用成功状态，缺少上游要求的结果码 |
+| auth_rejected / auth_payload | 其他非成功业务码 / 授权内容缺失或类型不兼容 |
+| auth_response | 响应已交给上游继续解析，仍可能在上游格式和内容检查时失败 |
+| auth_device_check / auth_server_check / auth_playback_check | 依次进入设备授权元数据、服务器列表、播放参数的本地检查 |
+| session_create | 已离开授权阶段，开始创建会话。不能据此认定画面可用 |
+
+用 build.py 的 --test 可对合成响应和内存替身运行离线检查。诊断只输出固定名称，禁止记录原始请求、响应正文、授权字段及异常文本。旧记录无法回填新阶段。必须将 Go 程序和 Python 诊断模块一起更新。

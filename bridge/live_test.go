@@ -100,7 +100,7 @@ func TestResourceMapping(t *testing.T) {
 			http.DefaultTransport = mockTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
 				if calls > 1 {
-					if r.URL.Path == "/v3/devices/resources" || strings.Contains(r.URL.Path, "pagelist") || strings.Contains(r.URL.Path, "login") {
+					if r.Method != http.MethodPost || r.URL.Path != "/api/p2p/configurations" || calls != 2 {
 						t.Fatal("unexpected retry or fallback")
 					}
 					return nil, errors.New("offline boundary")

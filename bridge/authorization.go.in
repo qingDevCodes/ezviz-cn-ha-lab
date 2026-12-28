@@ -1,0 +1,183 @@
+package ezviz
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+)
+
+// Never forward raw response bodies, status text, or network errors to diagnostics.
+func authHTTP(code int) string {
+	switch code {
+	case 200:
+		return ""
+	case 401, 403:
+		return "auth_denied"
+	case 404, 405:
+		return "auth_route"
+	case 429:
+		return "auth_limited"
+	}
+	if code >= 300 && code < 400 {
+		return "auth_redirect"
+	}
+	if code >= 500 && code < 600 {
+		return "auth_service"
+	}
+	return "auth_http"
+}
+
+func authFailure(code string) string {
+	switch code {
+	case "401", "403":
+		return "auth_denied"
+	case "429":
+		return "auth_limited"
+	default:
+		return "auth_rejected"
+	}
+}
+
+// Refuse duplicate object fields before converting to a Go map. Otherwise
+// different JSON consumers could disagree about which status was returned.
+func distinctFields(data []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var walk func(int) bool
+	walk = func(depth int) bool {
+		if depth > 32 {
+			return false
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				name, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				key, ok := name.(string)
+				key = strings.ToLower(key)
+				if !ok || seen[key] {
+					return false
+				}
+				seen[key] = true
+				if !walk(depth + 1) {
+					return false
+				}
+			}
+		case json.Delim('['):
+			for dec.More() {
+				if !walk(depth + 1) {
+					return false
+				}
+			}
+		default:
+			return true
+		}
+		_, err = dec.Token()
+		return err == nil
+	}
+	return walk(0)
+}
+
+// Only normalize the type of the existing zero success code. A meta-only
+// response, conflicting statuses, or a storage ticket cannot grant access.
+func authEnvelope(data []byte) ([]byte, string) {
+	var envelope struct {
+		Meta       json.RawMessage
+		ResultCode json.RawMessage
+		Secret     json.RawMessage
+	}
+	if json.Unmarshal(data, &envelope) != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil, "auth_json"
+	}
+	if !distinctFields(data) {
+		return nil, "auth_schema"
+	}
+	if len(envelope.Meta) > 0 {
+		var meta struct{ Code json.Number }
+		if json.Unmarshal(envelope.Meta, &meta) != nil || meta.Code == "" {
+			return nil, "auth_schema"
+		}
+		if meta.Code.String() != "200" {
+			return nil, authFailure(meta.Code.String())
+		}
+	}
+	if len(envelope.ResultCode) == 0 {
+		if len(envelope.Meta) > 0 {
+			return nil, "auth_meta_only"
+		}
+		return nil, "auth_schema"
+	}
+	var result json.Number
+	if json.Unmarshal(envelope.ResultCode, &result) != nil || result == "" {
+		return nil, "auth_schema"
+	}
+	if result.String() != "0" {
+		return nil, authFailure(result.String())
+	}
+	var payload struct{ Data string }
+	if json.Unmarshal(envelope.Secret, &payload) != nil || payload.Data == "" {
+		return nil, "auth_payload"
+	}
+	if string(envelope.ResultCode) == "0" {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(data, &obj) != nil || string(obj["resultCode"]) != "0" {
+			return nil, "auth_schema"
+		}
+		obj["resultCode"] = json.RawMessage(`"0"`)
+		normalized, err := json.Marshal(obj)
+		if err != nil {
+			return nil, "auth_schema"
+		}
+		return normalized, ""
+	}
+	return data, ""
+}
+
+func authResponse(resp *http.Response, err error) (*http.Response, error) {
+	fail := func(stage string) (*http.Response, error) {
+		mainlandStage(stage)
+		return nil, errors.New(stage)
+	}
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return fail("auth_timeout")
+		}
+		return fail("auth_transport")
+	}
+	if resp == nil || resp.Body == nil {
+		return fail("auth_body")
+	}
+	defer resp.Body.Close()
+	if stage := authHTTP(resp.StatusCode); stage != "" {
+		return fail(stage)
+	}
+	const max = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil || len(raw) > max {
+		return fail("auth_body")
+	}
+	data, stage := authEnvelope(raw)
+	if stage != "" {
+		return fail(stage)
+	}
+	copyResp := new(http.Response)
+	*copyResp = *resp
+	copyResp.Body = io.NopCloser(bytes.NewReader(data))
+	copyResp.ContentLength = int64(len(data))
+	copyResp.Header = resp.Header.Clone()
+	copyResp.Header.Del("Content-Length")
+	mainlandStage("auth_response")
+	return copyResp, nil
+}

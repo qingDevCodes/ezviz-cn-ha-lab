@@ -31,6 +31,9 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     for point, stage in [
         (anchor, "device_lookup"),
         ("secret, err := api.getP2PSecret()", "stream_authorization"),
+        ("linkKey := []byte(p2p.secretKey)", "auth_device_check"),
+        ("servers := p2p.servers", "auth_server_check"),
+        ("stop, err := c.cfg.effectiveStop()", "auth_playback_check"),
         ("sess, err := newSession(cfg)", "session_create"),
         ("if err := sess.start(); err != nil {", "session_start"),
     ]:
@@ -52,6 +55,10 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     helper = work / "mainland_dynamic.go"
     helper.write_bytes((HERE / "dynamic.go.in").read_bytes())
     mapping[str(pkg / helper.name)] = str(helper)
+    for suffix in (["", "_test"] if testing else [""]):
+        auth = work / f"mainland_authorization{suffix}.go"
+        auth.write_bytes((HERE / f"authorization{suffix}.go.in").read_bytes())
+        mapping[str(pkg / auth.name)] = str(auth)
     if testing:
         test = work / "mainland_dynamic_test.go"
         test.write_bytes((HERE / "dynamic_test.go.in").read_bytes())
@@ -80,7 +87,7 @@ def main():
         flags = ["-mod=readonly", "-overlay", str(path), "-tags", "ezviz_live"]
         files = [str(HERE / f) for f in ("main.go", "live.go")]
         if args.test:
-            subprocess.run(["go", "test", *flags, "-run", "^TestMainlandDynamic$",
+            subprocess.run(["go", "test", *flags, "-run", "^TestMainland(Dynamic|Auth)$",
                             "./pkg/ezviz"], cwd=root, env=env, check=True)
             cmd = ["go", "test", *flags, *files, str(HERE / "live_test.go")]
         else:
