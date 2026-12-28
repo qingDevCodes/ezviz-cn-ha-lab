@@ -2,6 +2,7 @@ package ezviz
 
 import (
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strconv"
 )
@@ -125,8 +126,13 @@ func setupCandidate(attrs []V3Attr, target string) (int, uint32) {
 
 // Pass exactly one validated candidate to the existing session code. That
 // code still pins the first peer and requires the device callback.
-func (s *session) mainlandSetup(msg V3Message) (V3Message, bool) {
+func (s *session) mainlandSetup(msg V3Message, src *net.UDPAddr) (V3Message, bool) {
+	slot := s.mainlandServerSlot(src)
+	if slot < 0 || msg.MsgType != OpTransforCtrl {
+		return V3Message{}, false
+	}
 	port, flags := setupCandidate(msg.Attrs, s.cfg.devicePublicIP)
+	s.evidence.history.observe(slot, msg, port != 0)
 	s.evidence.bits.Or(flags | sawSetup)
 	if port == 0 {
 		return V3Message{}, false

@@ -8,15 +8,19 @@ import (
 )
 
 func (s *session) mainlandServer(src *net.UDPAddr) bool {
+	return s.mainlandServerSlot(src) >= 0
+}
+
+func (s *session) mainlandServerSlot(src *net.UDPAddr) int {
 	if src == nil || src.Port <= 0 || src.Port > 65535 || src.IP.To4() == nil {
-		return false
+		return -1
 	}
-	for _, server := range s.cfg.p2pServers {
+	for i, server := range s.cfg.p2pServers {
 		if server.Port == src.Port && src.IP.Equal(net.ParseIP(server.IP)) {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 func (s *session) mainlandDevice(src *net.UDPAddr) bool {
@@ -33,7 +37,10 @@ func (s *session) mainlandDevice(src *net.UDPAddr) bool {
 }
 
 // Fixed, per-session observations only. The receive goroutine never logs packets.
-type dynamicEvidence struct{ bits atomic.Uint32 }
+type dynamicEvidence struct {
+	bits    atomic.Uint32
+	history setupHistory
+}
 
 const (
 	sawServer uint32 = 1 << iota
@@ -123,6 +130,7 @@ func (e *dynamicEvidence) stages() []string {
 			stages = append(stages, m.stage)
 		}
 	}
+	stages = append(stages, e.history.stages()...)
 	if bits&(sawDevice|sawServer) == 0 {
 		stages = append(stages, "dynamic_no_accepted_rx")
 	}

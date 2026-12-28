@@ -1,0 +1,183 @@
+package ezviz
+
+import (
+	"net"
+	"sync/atomic"
+)
+
+// Keep no attribute values, addresses, field lengths or raw message types.
+// Only the receive loop touches pending, indexed by configured server slot.
+// The waiting goroutine sees only the atomic fixed-vocabulary summary.
+type setupHistory struct {
+	pending map[int]bool
+	summary atomic.Uint32
+}
+
+const (
+	sessionClientID uint32 = 1 << iota
+	sessionKeyTag
+	sessionInfoTag
+	sessionDeviceAltTag
+	sessionStreamTag
+	sessionDeviceTag
+	sessionEmpty
+	sessionFour
+	sessionOtherWidth
+	sessionPresent
+	sessionRepeated
+	sessionOnly
+	sessionMixed
+	sessionAgain
+	sessionLaterSetup
+	sessionLaterCandidate
+	sessionLaterRelay
+	sessionLaterOther
+	sessionIndependent
+	sessionNoLater
+	sessionCallback
+)
+
+func sessionAttribute(tag byte) uint32 {
+	switch tag {
+	case AttrClientID:
+		return sessionClientID
+	case AttrSessionKey:
+		return sessionKeyTag
+	case AttrSessionInfo:
+		return sessionInfoTag
+	case AttrDeviceSessionAlt:
+		return sessionDeviceAltTag
+	case AttrStreamSession:
+		return sessionStreamTag
+	case AttrDeviceSession:
+		return sessionDeviceTag
+	}
+	return 0
+}
+
+// A four-byte check refers only to the upstream sender's layout. Do not
+// interpret a scalar as a status or try to extract a destination from it.
+func sessionShape(attrs []V3Attr) uint32 {
+	var bits uint32
+	mixed := false
+	for _, a := range attrs {
+		if a.Tag == AttrEndMarker && len(a.Value) == 0 {
+			break
+		}
+		field := sessionAttribute(a.Tag)
+		if field == 0 {
+			mixed = true
+			continue
+		}
+		if bits&field != 0 {
+			bits |= sessionRepeated
+		}
+		bits |= field
+		switch {
+		case len(a.Value) == 0:
+			bits |= sessionEmpty
+		case field == sessionClientID || field == sessionStreamTag || field == sessionDeviceAltTag:
+			if len(a.Value) == 4 {
+				bits |= sessionFour
+			} else {
+				bits |= sessionOtherWidth
+			}
+		default:
+			bits |= sessionPresent
+		}
+	}
+	if bits == 0 {
+		return 0
+	}
+	if mixed {
+		return bits | sessionMixed
+	}
+	return bits | sessionOnly
+}
+
+// This observes ordering within one existing attempt. Neither a matching
+// server slot nor a session tag proves that two responses are correlated.
+func (h *setupHistory) observe(slot int, msg V3Message, candidate bool) {
+	if slot < 0 {
+		return
+	}
+	var flags uint32
+	if msg.MsgType == OpTransforCtrl {
+		flags = sessionShape(msg.Attrs)
+	}
+	if h.pending[slot] {
+		switch {
+		case msg.MsgType == OpTransforData:
+			flags |= sessionLaterRelay
+		case msg.MsgType != OpTransforCtrl:
+			flags |= sessionLaterOther
+		case flags&sessionOnly != 0:
+			flags |= sessionAgain
+		default:
+			flags |= sessionLaterSetup
+			if candidate {
+				flags |= sessionLaterCandidate
+			}
+		}
+	} else if len(h.pending) > 0 && msg.MsgType == OpTransforCtrl {
+		flags |= sessionIndependent
+	}
+	if flags&sessionOnly != 0 {
+		if h.pending == nil {
+			h.pending = make(map[int]bool)
+		}
+		h.pending[slot] = true
+	}
+	if flags != 0 {
+		h.summary.Or(flags)
+	}
+}
+
+func (h *setupHistory) stages() []string {
+	flags := h.summary.Load()
+	if flags&sessionOnly != 0 && flags&(sessionAgain|sessionLaterSetup|sessionLaterRelay|sessionLaterOther) == 0 {
+		flags |= sessionNoLater
+	}
+	var out []string
+	for _, item := range []struct {
+		bit   uint32
+		label string
+	}{
+		{sessionClientID, "dynamic_session_client_id"},
+		{sessionKeyTag, "dynamic_session_key"},
+		{sessionInfoTag, "dynamic_session_info"},
+		{sessionDeviceAltTag, "dynamic_session_device_alt"},
+		{sessionStreamTag, "dynamic_session_stream"},
+		{sessionDeviceTag, "dynamic_session_device"},
+		{sessionEmpty, "dynamic_session_empty_field"},
+		{sessionFour, "dynamic_session_four_byte_field"},
+		{sessionOtherWidth, "dynamic_session_unexpected_width"},
+		{sessionPresent, "dynamic_session_opaque_present"},
+		{sessionRepeated, "dynamic_session_duplicate_tag"},
+		{sessionOnly, "dynamic_session_only"},
+		{sessionMixed, "dynamic_session_mixed"},
+		{sessionAgain, "dynamic_session_same_server_repeat"},
+		{sessionLaterSetup, "dynamic_session_same_server_setup"},
+		{sessionLaterCandidate, "dynamic_session_same_server_candidate"},
+		{sessionLaterRelay, "dynamic_session_same_server_relay"},
+		{sessionLaterOther, "dynamic_session_same_server_other"},
+		{sessionIndependent, "dynamic_session_different_server"},
+		{sessionNoLater, "dynamic_session_no_same_server_followup"},
+		{sessionCallback, "dynamic_session_then_device_callback"},
+	} {
+		if flags&item.bit != 0 {
+			out = append(out, item.label)
+		}
+	}
+	return out
+}
+
+func (s *session) observeControl(msg V3Message, src *net.UDPAddr) {
+	if msg.MsgType == OpTransforCtrl {
+		return
+	}
+	if msg.MsgType == OpPunchRequest && s.mainlandDevice(src) && s.evidence.history.summary.Load()&sessionOnly != 0 {
+		s.evidence.history.summary.Or(sessionCallback)
+	}
+	s.evidence.history.observe(s.mainlandServerSlot(src), msg, false)
+}

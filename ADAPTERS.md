@@ -181,6 +181,32 @@ python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --wake-query --out ./cb1
 
 [上游列出的错误类别](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/PROTOCOL.md#L168)没有指定国区状态字段。仅当没有容器和顶层端点、仅有一个未分类的 2 或 4 字节属性且其大端值与已知类别完全匹配时，才产生提示。可能误判，不改变流程，不作为设备状态或授权结论。不会输出原始属性、数值、地址、端口、报文或异常内容。没有可用端点时仍等待正常回连，超时即停。
 
+### 仅含会话字段的回复与后续协商
+
+旧标记 dynamic_setup_session_field 汇总了六个[上游属性标签](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/v3.go#L49)。旧摘要不能还原具体标签。新版[观察逻辑](bridge/followup.go.in)只分类已通过来源检查并解码的控制消息。下表后缀都使用 dynamic_session_ 前缀。
+
+| 后缀 | 上游标签 | 解释边界 |
+| --- | --- | --- |
+| client_id | AttrClientID | 客户端标识类别 |
+| key / info | AttrSessionKey / AttrSessionInfo | [上游建立会话请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L332)使用这两个标签。响应方向的含义待核验 |
+| device_alt / stream | AttrDeviceSessionAlt / AttrStreamSession | [播放请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L414)中出现，不能当作端口 |
+| device | AttrDeviceSession | 设备会话类别，未确定国区响应布局 |
+
+only 表示单条建立会话响应仅含会话类字段，可带结束标记。mixed 表示同一响应还含其他属性。duplicate_tag 表示同一条消息内重复出现某类会话字段。empty_field 表示空字段。对客户端标识、流会话和备用设备会话，仅用 four_byte_field 或 unexpected_width 表示非空字段是否符合上游发送方的四字节宽度。其余非空字段仅记为 opaque_present。不解读字段内容，不拼接多条回复。
+
+[上游流程](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L173)在初始协商后调用[播放请求及其转发](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L261)。目前没有依据表明国区个人账号需要先补发播放请求来获取端口。动态模式继续等待正常回连，不主动补发，也不延长等待。
+
+| 后缀 | 在仅含会话字段的回复之后观察到的事件 |
+| --- | --- |
+| same_server_repeat | 同一服务器再次返回仅含会话字段的回复，未比较字段值 |
+| same_server_setup / same_server_candidate | 同一服务器又返回其他建立会话响应 / 其中有符合格式和目标要求的候选。实际选用仍看 dynamic_announced |
+| same_server_relay / same_server_other | 同一服务器发来转发类或其他已解码控制消息。只观察类别 |
+| different_server | 另一服务器独立回复，不能作为原服务器发出第二阶段响应的证据 |
+| then_device_callback | 目标地址随后发来符合来源要求的回连请求。确认对端仍看 dynamic_peer |
+| no_same_server_followup | 在原等待期内，未观察到此前仅回复会话字段的服务器再发已解码控制消息 |
+
+按本次会话内配置列表的位置区分来源，不导出位置或地址。输出为固定标记集合，可能汇总多个服务器，先后关系不能证明因果。相同来源也可能只是重复报文。不会保存字段值、精确长度、标识、报文、网络地址、端口或其摘要。离线样例覆盖字段分类、重复回复、同源后续候选、不同来源隔离、回连和脱敏。真实设备是否另需协商仍待核验。
+
 离线覆盖包括缺失端口进入模拟授权、候选与对端匹配、无回连超时、禁止向空端口发送。按上文运行解析样例和 build.py 的 --test 即可。未验证国行 CB1 的实际协商、唤醒和解码能力。使用新版需重新构建 Go 端并同步 Python 诊断模块。
 
 ## 国区直播授权的兼容范围

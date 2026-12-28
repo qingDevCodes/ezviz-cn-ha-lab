@@ -95,7 +95,7 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         import re
         from diagnostics import MARKERS
         bridge = Path(__file__).parent / "bridge"
-        for name in ("dynamic.go.in", "dynamic.py", "wake.go.in", "setup.go.in"):
+        for name in ("dynamic.go.in", "dynamic.py", "wake.go.in", "setup.go.in", "followup.go.in"):
             text = (bridge / name).read_text(encoding="utf-8")
             for stage in re.findall(r'"((?:wake_|dynamic_)[a-z_]+)"', text):
                 self.assertIn(("cb1/" + stage).encode(), MARKERS)
@@ -110,6 +110,15 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("dynamic_setup_end_only", report["stages"])
         self.assertIn("dynamic_setup_offline_hint", report["stages"])
         self.assertNotIn("private", str(report))
+
+    async def test_session_evidence(self):
+        events = (b"cb1/dynamic_session_only\ncb1/dynamic_session_info\n"
+                  b"cb1/dynamic_session_key=private\ncb1/dynamic_session_private\n"
+                  b"cb1/dynamic_session_no_same_server_followup\ncb1/dynamic_timeout\n")
+        result = await self.attempt(events=events)
+        self.assertEqual(result["result"], "dynamic_timeout")
+        self.assertIn("dynamic_session_info", result["stages"])
+        self.assertNotIn("private", str(result))
 
     async def test_dynamic_wait(self):
         stages = ["wake_query", "wake_query_ok", "dynamic_sent", "dynamic_wait",

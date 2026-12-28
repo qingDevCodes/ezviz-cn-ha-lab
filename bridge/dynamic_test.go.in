@@ -106,8 +106,31 @@ func checkSetupShapes(t *testing.T) {
 	}
 	// A real upstream attribute round trip, using only synthetic in-memory data.
 	attrs := decodeAttrs(encodeAttrs([]V3Attr{other, field(addr), end}, true), true)
-	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: host}}
-	normalized, ok := s.mainlandSetup(V3Message{Attrs: attrs})
+	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: host,
+		p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}, {IP: "192.0.2.3", Port: 1234}}}}
+	server := &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}
+	second := &net.UDPAddr{IP: net.ParseIP("192.0.2.3"), Port: 1234}
+	interim := V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{{Tag: AttrSessionInfo, Value: []byte("private")}, end}}
+	if _, ok := s.mainlandSetup(interim, nil); ok || s.evidence.history.summary.Load() != 0 {
+		t.Fatal("untrusted source")
+	}
+	if _, ok := s.mainlandSetup(interim, server); ok {
+		t.Fatal("session field treated as endpoint")
+	}
+	candidate := V3Message{MsgType: OpTransforCtrl, Attrs: attrs}
+	if _, ok := s.mainlandSetup(candidate, second); !ok {
+		t.Fatal("independent server")
+	}
+	markers := s.evidence.stages()
+	if !slices.Contains(markers, "dynamic_session_different_server") ||
+		!slices.Contains(markers, "dynamic_session_no_same_server_followup") ||
+		slices.Contains(markers, "dynamic_session_same_server_candidate") {
+		t.Fatal("source correlation")
+	}
+	normalized, ok := s.mainlandSetup(candidate, server)
+	if !slices.Contains(s.evidence.stages(), "dynamic_session_same_server_candidate") {
+		t.Fatal("later candidate")
+	}
 	if !ok || len(normalized.Attrs) != 1 || !slices.Equal(normalized.Attrs[0].Value, field(addr).Value) || s.devicePeer != nil || s.deviceStreamPort != 0 {
 		t.Fatal("candidate normalization")
 	}
@@ -116,7 +139,67 @@ func checkSetupShapes(t *testing.T) {
 	}
 }
 
+func checkFollowup(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		tag  byte
+		flag uint32
+	}{
+		{AttrSessionKey, sessionKeyTag}, {AttrClientID, sessionClientID},
+		{AttrSessionInfo, sessionInfoTag}, {AttrDeviceSessionAlt, sessionDeviceAltTag},
+		{AttrDeviceSession, sessionDeviceTag}, {AttrStreamSession, sessionStreamTag},
+	} {
+		attr := V3Attr{Tag: tc.tag, Value: []byte("private")}
+		flags := sessionShape([]V3Attr{attr, attr, {Tag: AttrEndMarker}})
+		if flags&tc.flag == 0 || flags&sessionRepeated == 0 || flags&sessionOnly == 0 {
+			t.Fatal("tag classification")
+		}
+		if sessionShape([]V3Attr{attr, {Tag: AttrLargeData}})&sessionMixed == 0 {
+			t.Fatal("mixed")
+		}
+	}
+	if sessionShape([]V3Attr{{Tag: AttrClientID, Value: make([]byte, 4)}})&sessionFour == 0 ||
+		sessionShape([]V3Attr{{Tag: AttrStreamSession, Value: []byte{1}}})&sessionOtherWidth == 0 ||
+		sessionShape([]V3Attr{{Tag: AttrSessionKey}})&sessionEmpty == 0 {
+		t.Fatal("field shape")
+	}
+	server := &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}
+	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}}
+	msg := V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{{Tag: AttrSessionInfo, Value: []byte("private")}}}
+	for _, kind := range []uint16{OpTransforCtrl, OpTransforData, OpPunchResponse} {
+		h := setupHistory{}
+		h.observe(0, msg, false)
+		h.observe(1, V3Message{MsgType: kind}, false)
+		if !slices.Contains(h.stages(), "dynamic_session_no_same_server_followup") {
+			t.Fatal("independent response")
+		}
+		h.observe(0, V3Message{MsgType: kind}, false)
+		if slices.Contains(h.stages(), "dynamic_session_no_same_server_followup") {
+			t.Fatal("later response missing")
+		}
+	}
+	// Decode through the upstream dispatch path without a socket.
+	packet, err := EncodeV3Message(msg, nil)
+	if err != nil {
+		t.Fatal("synthetic setup")
+	}
+	s.handlePacket(packet, server)
+	s.handlePacket(packet, server)
+	s.observeControl(V3Message{MsgType: OpTransforData}, server)
+	s.observeControl(V3Message{MsgType: OpPunchRequest}, &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 2345})
+	got := s.evidence.stages()
+	for _, want := range []string{"dynamic_session_only", "dynamic_session_info", "dynamic_session_same_server_repeat", "dynamic_session_same_server_relay", "dynamic_session_then_device_callback"} {
+		if !slices.Contains(got, want) {
+			t.Fatal("followup marker missing", want)
+		}
+	}
+	if strings.Contains(strings.Join(got, " "), "private") || s.devicePeer != nil || s.deviceStreamPort != 0 {
+		t.Fatal("diagnostic leaked or changed peer")
+	}
+}
+
 func TestMainlandDynamic(t *testing.T) {
+	checkFollowup(t)
 	checkSetupShapes(t)
 	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}, punchCh: make(chan struct{}), closeCh: make(chan struct{})}
 	checkWake(t)
@@ -148,7 +231,7 @@ func TestMainlandDynamic(t *testing.T) {
 		t.Fatal("server observation")
 	}
 	s.evidence.bits.Or(sawSetup)
-	s.handleSetupResponse(V3Message{})
+	s.mainlandSetup(V3Message{MsgType: OpTransforCtrl}, server)
 	if !slices.Contains(s.evidence.stages(), "dynamic_setup_empty") {
 		t.Fatal("empty reply")
 	}
@@ -156,7 +239,7 @@ func TestMainlandDynamic(t *testing.T) {
 		t.Fatal("missing candidate")
 	}
 	mismatch := "192.0.2.9:2345"
-	s.handleSetupResponse(V3Message{Attrs: []V3Attr{{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(mismatch))}, []byte(mismatch)...)}}})
+	s.mainlandSetup(V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(mismatch))}, []byte(mismatch)...)}}}, server)
 	if !slices.Contains(s.evidence.stages(), "dynamic_endpoint_field") || !slices.Contains(s.evidence.stages(), "dynamic_address_mismatch") || s.deviceStreamPort != 0 {
 		t.Fatal("unexpected candidate")
 	}
