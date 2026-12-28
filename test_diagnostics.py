@@ -95,10 +95,21 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         import re
         from diagnostics import MARKERS
         bridge = Path(__file__).parent / "bridge"
-        for name in ("dynamic.go.in", "dynamic.py", "wake.go.in"):
+        for name in ("dynamic.go.in", "dynamic.py", "wake.go.in", "setup.go.in"):
             text = (bridge / name).read_text(encoding="utf-8")
             for stage in re.findall(r'"((?:wake_|dynamic_)[a-z_]+)"', text):
                 self.assertIn(("cb1/" + stage).encode(), MARKERS)
+
+    async def test_setup_shape_privacy(self):
+        events = (b"cb1/dynamic_setup_reply\ncb1/dynamic_setup_end_only\n"
+                  b"cb1/dynamic_setup_offline_hint\ncb1/dynamic_setup_private\n"
+                  b"cb1/dynamic_setup_endpoint_invalid=private\n"
+                  b"cb1/dynamic_no_candidate\ncb1/dynamic_timeout\n")
+        report = await self.attempt(events=events)
+        self.assertEqual(report["result"], "dynamic_timeout")
+        self.assertIn("dynamic_setup_end_only", report["stages"])
+        self.assertIn("dynamic_setup_offline_hint", report["stages"])
+        self.assertNotIn("private", str(report))
 
     async def test_dynamic_wait(self):
         stages = ["wake_query", "wake_query_ok", "dynamic_sent", "dynamic_wait",

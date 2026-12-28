@@ -1,0 +1,137 @@
+package ezviz
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"strconv"
+)
+
+// Hints only: the upstream notes name these codes but not a status tag.
+// Look only at one otherwise unclassified, standalone scalar. Never log it.
+func setupHint(v []byte) uint32 {
+	var code uint32
+	switch len(v) {
+	case 2:
+		code = uint32(binary.BigEndian.Uint16(v))
+	case 4:
+		code = binary.BigEndian.Uint32(v)
+	default:
+		return 0
+	}
+	switch code {
+	case 0x101011:
+		return sawOfflineHint
+	case 0x101012:
+		return sawUnavailableHint
+	case 0x0e48, 0x0e16, 0x0e4c:
+		return sawSetupRejectedHint
+	}
+	return 0
+}
+
+// Work only on already decoded setup attributes. Do not scan arbitrary bytes,
+// reinterpret an end marker, or use an unrecognized tag as a destination.
+func setupCandidate(attrs []V3Attr, target string) (int, uint32) {
+	var flags uint32
+	if len(attrs) == 0 {
+		return 0, sawEmptySetup | sawNoAttrs
+	}
+	containers, other, endpoints := 0, 0, 0
+	var endpoint, scalar []byte
+	var categories uint32
+	for i, a := range attrs {
+		switch a.Tag {
+		case AttrEndMarker:
+			if len(a.Value) == 0 {
+				flags |= sawTerminator
+				if i != len(attrs)-1 {
+					return 0, flags | sawMalformed
+				}
+				continue
+			}
+			containers++
+			if containers > 1 {
+				flags |= sawMultipleContainers
+			}
+			for b := a.Value; len(b) > 0; {
+				if len(b) < 2 || int(b[1]) > len(b)-2 {
+					return 0, flags | sawMalformed
+				}
+				end := int(b[1]) + 2
+				if b[0] == 0x74 {
+					flags |= sawEndpointField
+					endpoints++
+					endpoint = b[2:end]
+				}
+				b = b[end:]
+			}
+		case 0x74:
+			flags |= sawTopEndpoint
+		default:
+			other++
+			switch a.Tag {
+			case AttrTransforData, AttrLargeData:
+				categories |= sawDataField
+			case AttrSessionKey, AttrClientID, AttrSessionInfo, AttrDeviceSessionAlt, AttrDeviceSession, AttrStreamSession:
+				categories |= sawSessionField
+			case AttrPortCount, AttrStreamMeta:
+				categories |= sawStreamField
+			default:
+				categories |= sawUnclassified
+				scalar = a.Value
+			}
+		}
+	}
+	if containers == 0 {
+		flags |= sawEmptySetup | categories
+		if other > 1 {
+			flags |= sawManyAttrs
+		}
+		if flags&sawTerminator == 0 {
+			flags |= sawMissingContainer
+		}
+		if other == 0 && flags&sawTopEndpoint == 0 {
+			flags |= sawEndOnly
+		}
+		if other > 0 {
+			flags |= sawOtherAttrs
+		}
+		if other == 1 && categories == sawUnclassified && flags&sawTopEndpoint == 0 {
+			flags |= setupHint(scalar)
+		}
+		return 0, flags
+	}
+	if endpoints == 0 {
+		return 0, flags | sawMissingEndpoint
+	}
+	if endpoints != 1 || flags&sawTopEndpoint != 0 {
+		return 0, flags | sawAmbiguous
+	}
+	// Accept one trailing C terminator only inside the documented endpoint.
+	if len(endpoint) > 0 && endpoint[len(endpoint)-1] == 0 {
+		endpoint = endpoint[:len(endpoint)-1]
+		flags |= sawCString
+	}
+	addr, err := netip.ParseAddrPort(string(endpoint))
+	if err != nil || !addr.Addr().Is4() || addr.Port() == 0 {
+		return 0, flags | sawBadEndpoint
+	}
+	expected, err := netip.ParseAddr(target)
+	if err != nil || expected.Unmap() != addr.Addr() {
+		return 0, flags | sawMismatch
+	}
+	return int(addr.Port()), flags
+}
+
+// Pass exactly one validated candidate to the existing session code. That
+// code still pins the first peer and requires the device callback.
+func (s *session) mainlandSetup(msg V3Message) (V3Message, bool) {
+	port, flags := setupCandidate(msg.Attrs, s.cfg.devicePublicIP)
+	s.evidence.bits.Or(flags | sawSetup)
+	if port == 0 {
+		return V3Message{}, false
+	}
+	value := s.cfg.devicePublicIP + ":" + strconv.Itoa(port)
+	msg.Attrs = []V3Attr{{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(value))}, value...)}}
+	return msg, true
+}

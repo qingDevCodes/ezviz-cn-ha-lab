@@ -78,6 +78,7 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
         wake_text = wake_text.replace(switch, "const useWakeQuery = true")
     wake_file.write_text(wake_text, encoding="utf-8")
     mapping[str(pkg / wake_file.name)] = str(wake_file)
+    mapping[str(pkg / "mainland_setup.go")] = str(HERE / "setup.go.in")
     helper = work / "mainland_dynamic.go"
     helper.write_bytes((HERE / "dynamic.go.in").read_bytes())
     mapping[str(pkg / helper.name)] = str(helper)

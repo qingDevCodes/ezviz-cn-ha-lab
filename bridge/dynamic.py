@@ -56,16 +56,16 @@ def session_overlay(source, dest):
     anchor = "func (s *session) handlePacket(buf []byte, src *net.UDPAddr) {"
     text = change(text, anchor, anchor + '''
     if s.cfg.mainlandDynamic && !s.observeDynamic(src) {return}''')
-    anchor = "if len(ff) == 0 {"
+    anchor = "func (s *session) handleSetupResponse(msg V3Message) {"
     text = change(text, anchor, anchor + '''
-        if s.cfg.mainlandDynamic { s.evidence.bits.Or(sawEmptySetup) }''')
-    anchor = "if tag == 0x74 {"
-    text = change(text, anchor, anchor + '''
-            if s.cfg.mainlandDynamic { s.evidence.bits.Or(sawEndpointField) }''')
+    if s.cfg.mainlandDynamic {
+        var ok bool
+        msg, ok = s.mainlandSetup(msg)
+        if !ok { return }
+    }''')
     anchor = "s.handleSetupResponse(msg)"
     text = change(text, anchor, '''if s.cfg.mainlandDynamic {
             if !s.mainlandServer(src) {return}
-            s.evidence.bits.Or(sawSetup)
         }
         ''' + anchor)
     anchor = "s.handlePunchRequest(src)"

@@ -47,6 +47,26 @@ const (
 	sawPeerMismatch
 	sawEmptySetup
 	sawEndpointField
+	sawNoAttrs
+	sawTerminator
+	sawEndOnly
+	sawOtherAttrs
+	sawMissingContainer
+	sawMultipleContainers
+	sawTopEndpoint
+	sawMalformed
+	sawMissingEndpoint
+	sawBadEndpoint
+	sawAmbiguous
+	sawCString
+	sawOfflineHint
+	sawUnavailableHint
+	sawSetupRejectedHint
+	sawDataField
+	sawSessionField
+	sawStreamField
+	sawUnclassified
+	sawManyAttrs
 )
 
 func (s *session) observeDynamic(src *net.UDPAddr) bool {
@@ -77,6 +97,26 @@ func (e *dynamicEvidence) stages() []string {
 		{sawSetup, "dynamic_setup_reply"}, {sawMismatch, "dynamic_address_mismatch"},
 		{sawCandidate, "dynamic_announced"}, {sawReadFailure, "dynamic_read_failed"},
 		{sawPeerMismatch, "dynamic_peer_mismatch"},
+		{sawNoAttrs, "dynamic_setup_no_attrs"},
+		{sawTerminator, "dynamic_setup_terminator"},
+		{sawEndOnly, "dynamic_setup_end_only"},
+		{sawOtherAttrs, "dynamic_setup_other_attrs"},
+		{sawMissingContainer, "dynamic_setup_container_absent"},
+		{sawMultipleContainers, "dynamic_setup_multiple_containers"},
+		{sawTopEndpoint, "dynamic_setup_top_endpoint"},
+		{sawMalformed, "dynamic_setup_malformed"},
+		{sawMissingEndpoint, "dynamic_setup_endpoint_absent"},
+		{sawBadEndpoint, "dynamic_setup_endpoint_invalid"},
+		{sawAmbiguous, "dynamic_setup_ambiguous"},
+		{sawCString, "dynamic_setup_endpoint_cstring"},
+		{sawOfflineHint, "dynamic_setup_offline_hint"},
+		{sawUnavailableHint, "dynamic_setup_unavailable_hint"},
+		{sawSetupRejectedHint, "dynamic_setup_reject_hint"},
+		{sawDataField, "dynamic_setup_data_field"},
+		{sawSessionField, "dynamic_setup_session_field"},
+		{sawStreamField, "dynamic_setup_stream_field"},
+		{sawUnclassified, "dynamic_setup_unknown_field"},
+		{sawManyAttrs, "dynamic_setup_multiple_fields"},
 		{sawEmptySetup, "dynamic_setup_empty"}, {sawEndpointField, "dynamic_endpoint_field"},
 	} {
 		if bits&m.flag != 0 {

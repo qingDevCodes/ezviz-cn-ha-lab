@@ -159,6 +159,28 @@ python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --wake-query --out ./cb1
 
 接收标记是一次等待期间的布尔汇总，输出顺序不代表报文顺序。不会记录地址、端口、原始报文、异常文本或设备标识。dynamic_timeout 本身不能区分休眠、网络丢包和协议差异。验收需在同一次用户授权的播放中观察 dynamic_peer、媒体会话与连续解码帧，不能只凭 wake_query_ok 判断成功。
 
+### 服务端建立会话的响应
+
+[上游属性解码](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/v3.go#L199)把长度为零的 0xFF 解释为结束标记。[原始会话处理](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L645)只查看第一项 0xFF。旧摘要无法区分属性列表为空、缺少该字段或遇到结束标记。
+
+[动态模式解析](bridge/setup.go.in)只处理已由上游解码且来源通过服务列表检查的会话响应。在结束标记前逐个检查非空容器，允许唯一的嵌套端点出现在后续容器，也兼容地址文本末尾单个空字符。这两种情况只经过合成验证。要求嵌套字段边界完整、目标 IPv4 地址一致、端口合法。拒绝重复端点和层级冲突。保留原有授权、会话与回连检查。没有新增请求、端口尝试、地址回退或重连。单独的顶层端点只做分类。
+
+下表列出 dynamic_setup_ 前缀之后的标记。它们是整个等待期内的观察汇总，多条响应可能贡献不同标记。dynamic_no_candidate 表示整个等待阶段未接受候选。dynamic_setup_empty 只表明至少有一条响应没有非空候选信息区。
+
+| 后缀 | 含义 |
+| --- | --- |
+| no_attrs / container_absent | 解码后没有属性 / 有属性但未见容器或结束标记 |
+| terminator / end_only | 出现结束标记 / 只有结束标记 |
+| other_attrs / multiple_fields | 没有非空容器时，存在其他顶层属性 / 此类属性多于一个 |
+| data_field / session_field / stream_field / unknown_field | 其他属性属于数据、会话、流信息或未分类组。不读取它们作为连接目标 |
+| multiple_containers / top_endpoint | 多个非空容器 / 顶层存在端点标签 |
+| malformed / endpoint_absent | 内层长度或边界异常 / 有容器但未见端点 |
+| endpoint_invalid / ambiguous | 地址或端口格式不合格 / 重复端点或层级冲突 |
+| endpoint_cstring | 端点末尾带空字符，仍须通过格式和目标检查 |
+| offline_hint / unavailable_hint / reject_hint | 疑似离线、设备暂不可用于 P2P 或服务端拒绝的提示 |
+
+[上游列出的错误类别](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/PROTOCOL.md#L168)没有指定国区状态字段。仅当没有容器和顶层端点、仅有一个未分类的 2 或 4 字节属性且其大端值与已知类别完全匹配时，才产生提示。可能误判，不改变流程，不作为设备状态或授权结论。不会输出原始属性、数值、地址、端口、报文或异常内容。没有可用端点时仍等待正常回连，超时即停。
+
 离线覆盖包括缺失端口进入模拟授权、候选与对端匹配、无回连超时、禁止向空端口发送。按上文运行解析样例和 build.py 的 --test 即可。未验证国行 CB1 的实际协商、唤醒和解码能力。使用新版需重新构建 Go 端并同步 Python 诊断模块。
 
 ## 国区直播授权的兼容范围

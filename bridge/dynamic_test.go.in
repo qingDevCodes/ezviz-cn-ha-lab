@@ -59,7 +59,65 @@ func checkWake(t *testing.T) {
 }
 
 // Only in-memory peers and channels. No network socket is created.
+func checkSetupShapes(t *testing.T) {
+	t.Helper()
+	const host = "192.0.2.1"
+	const addr = host + ":2345"
+	field := func(value string) V3Attr {
+		return V3Attr{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(value))}, value...)}
+	}
+	end := V3Attr{Tag: AttrEndMarker}
+	other := V3Attr{Tag: AttrEndMarker, Value: []byte{1, 1, 0}}
+	flat := V3Attr{Tag: 0x74, Value: []byte(addr)}
+	for _, tc := range []struct {
+		attrs []V3Attr
+		port  int
+		want  uint32
+	}{
+		{nil, 0, sawNoAttrs | sawEmptySetup},
+		{[]V3Attr{{Tag: AttrLargeData}, {Tag: AttrStreamMeta}, end}, 0, sawDataField | sawStreamField | sawManyAttrs},
+		{[]V3Attr{end}, 0, sawEndOnly | sawTerminator},
+		{[]V3Attr{flat, end}, 0, sawTopEndpoint},
+		{[]V3Attr{{Tag: 9, Value: []byte{0, 16, 16, 17}}}, 0, sawOfflineHint | sawMissingContainer},
+		{[]V3Attr{{Tag: 9, Value: []byte{0, 16, 16, 18}}, end}, 0, sawUnavailableHint | sawOtherAttrs},
+		{[]V3Attr{{Tag: 9, Value: []byte{14, 72}}, end}, 0, sawSetupRejectedHint},
+		{[]V3Attr{other, end}, 0, sawMissingEndpoint},
+		{[]V3Attr{{Tag: AttrEndMarker, Value: []byte{0x74, 2, 1}}}, 0, sawMalformed},
+		{[]V3Attr{field(addr), {Tag: AttrEndMarker, Value: []byte{1}}}, 0, sawMalformed},
+		{[]V3Attr{field(addr), end}, 2345, sawEndpointField},
+		{[]V3Attr{other, field(addr), end}, 2345, sawMultipleContainers},
+		{[]V3Attr{field(addr + "\x00")}, 2345, sawCString},
+		{[]V3Attr{field(addr + "\x00\x00")}, 0, sawBadEndpoint},
+		{[]V3Attr{field(host + ":0")}, 0, sawBadEndpoint},
+		{[]V3Attr{field(host + ":65536")}, 0, sawBadEndpoint},
+		{[]V3Attr{field("192.0.2.9:2345")}, 0, sawMismatch},
+		{[]V3Attr{field(addr), field(addr)}, 0, sawAmbiguous},
+		{[]V3Attr{flat, field(addr)}, 0, sawAmbiguous},
+		{[]V3Attr{end, field(addr)}, 0, sawMalformed},
+	} {
+		port, flags := setupCandidate(tc.attrs, host)
+		if port != tc.port || flags&tc.want != tc.want {
+			t.Fatal("setup shape classification")
+		}
+	}
+	_, bits := setupCandidate([]V3Attr{{Tag: AttrClientID, Value: []byte{0, 16, 16, 17}}, end}, host)
+	if bits&sawSessionField == 0 || bits&sawOfflineHint != 0 {
+		t.Fatal("misclassified session field")
+	}
+	// A real upstream attribute round trip, using only synthetic in-memory data.
+	attrs := decodeAttrs(encodeAttrs([]V3Attr{other, field(addr), end}, true), true)
+	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: host}}
+	normalized, ok := s.mainlandSetup(V3Message{Attrs: attrs})
+	if !ok || len(normalized.Attrs) != 1 || !slices.Equal(normalized.Attrs[0].Value, field(addr).Value) || s.devicePeer != nil || s.deviceStreamPort != 0 {
+		t.Fatal("candidate normalization")
+	}
+	if !slices.Contains(s.evidence.stages(), "dynamic_setup_multiple_containers") {
+		t.Fatal("missing shape marker")
+	}
+}
+
 func TestMainlandDynamic(t *testing.T) {
+	checkSetupShapes(t)
 	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}, punchCh: make(chan struct{}), closeCh: make(chan struct{})}
 	checkWake(t)
 	servers := []apiServer{{IP: "192.0.2.2", Port: 1234}, {IP: "192.0.2.3", Port: 1234}}
