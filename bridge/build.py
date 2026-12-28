@@ -35,10 +35,14 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
         if patched.count(point) != 1:
             raise SystemExit("unexpected go2rtc playback stage")
         patched = patched.replace(point, f'mainlandStage("{stage}")\n\t' + point)
+    patched = patched.replace(anchor, "p2p, err := lookupDevice(api, c.cfg.serial)")
     modified.write_text(patched, encoding="utf-8")
     extension = work / "mainland.go"
     extension.write_bytes((HERE / "mainland.go.in").read_bytes())
     mapping = {str(source): str(modified), str(pkg / extension.name): str(extension)}
+    resources = work / "mainland_resources.go"
+    resources.write_bytes((HERE / "resources.go.in").read_bytes())
+    mapping[str(pkg / resources.name)] = str(resources)
     path = work / "overlay.json"
     path.write_text(json.dumps({"Replace": mapping}), encoding="utf-8")
     return path

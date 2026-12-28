@@ -26,7 +26,20 @@ python3 bridge/build.py "$GO2RTC_DIR" --test
 GOOS=linux GOARCH=amd64 python3 bridge/build.py "$GO2RTC_DIR" --out ./cb1-bridge
 ```
 
-第一条命令使用内存 HTTP 替身，在设备查询阶段立即返回模拟错误，断言只出现一次查询。第二条只编译具备网络能力的程序，不运行。不得把生成的二进制或本地配置提交到仓库。
+第一条命令使用内存 HTTP 替身，检查国区请求、目标设备匹配和字段转换。有效样本只允许进入播放授权请求，在内存中立即截断。无效样本只允许一次设备查询。第二条只编译具备网络能力的程序，不运行。不得把生成的二进制或本地配置提交到仓库。
+
+## 国区设备列表
+
+[国区 SDK 的字段映射](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L338)和[查询参数](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L941)是此次适配依据。[Go 端实现](bridge/resources.go.in)使用国区 /v3/devices/resources，范围为第一组 30 条，只请求 CONNECTION、P2P_V2 和 SECRET_KEY。此过滤组合是 SDK 完整过滤集合的子集，尚无真实云端响应证明该子集可用。
+
+| SDK 响应 | 对应上游分区 | 处理规则 |
+| --- | --- | --- |
+| deviceInfos | deviceInfos | 严格匹配唯一的目标序列号 |
+| p2pInfos | P2P | 读取目标对应的服务器列表 |
+| secretKeyInfos | KMS | 由原有授权流程使用，不输出内容 |
+| connectionInfos | CONNECTION | 识别上游网络地址与流端口，不能用单独的局域网地址代替 |
+
+仅当国区分区名不存在时，才在同一份响应中读取对应的旧字段名。不会查询另一地区或换设备、自动翻页、重登或重试。若设备在首批之外则停止。分区内具体字段按固定版 go2rtc 的输入要求验证，未验证国行固件的实际数据结构。模拟样本通过只说明具备这些字段时可进入授权步骤。
 
 ## 尚未验证的条件
 
@@ -48,6 +61,11 @@ summary = factory.diagnostics.report(player.state)
 | import / spawn / handoff | 本地依赖、进程启动或会话交接阶段 |
 | request / offline_build / session_format | 收到启动请求、禁用网络的构建或会话格式检查 |
 | device_lookup / stream_authorization | 查询设备或获取播放授权，尚未确认连接建立 |
+| lookup_request / lookup_transport / lookup_http / lookup_body | 请求构建、传输、HTTP 状态或响应读取异常 |
+| lookup_denied / lookup_rejected | HTTP 或业务层拒绝，未尝试重登 |
+| lookup_json / lookup_schema / lookup_target | 响应结构不符，或首批设备未唯一匹配 |
+| lookup_p2p / lookup_auth_metadata / lookup_connection | 对应设备分区缺失或数据格式与上游不兼容 |
+| lookup_ready | 已转换目标设备的必要字段，未证明授权或媒体建链成功 |
 | session_create / session_start | 正在创建或建立媒体连接 |
 | waiting_video | 建流流程已返回，仍未看到受支持的视频单元 |
 | video_read / invalid_video | Go 端已读到视频或发现格式异常，需结合 Python 计数判断传输情况 |

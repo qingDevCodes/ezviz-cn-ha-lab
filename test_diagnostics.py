@@ -40,6 +40,11 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", str(result))
         self.assertEqual(result["frames"], 0)
 
+    async def test_resource_stage(self):
+        result = await self.attempt(events=b"cb1/device_lookup\ncb1/lookup_connection\n")
+        self.assertEqual(result["result"], "lookup_connection")
+        self.assertEqual(result["units"], 0)
+
     async def test_no_evidence(self):
         self.assertEqual((await self.attempt())["result"], "no_bridge_evidence")
 

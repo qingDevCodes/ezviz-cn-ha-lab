@@ -1,0 +1,131 @@
+package ezviz
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+)
+
+// Only the mainland client uses this endpoint. Never retry through a different region.
+func lookupDevice(api *apiClient, serial string) (*p2pConfig, error) {
+	if _, mainland := api.http.Transport.(mainlandTransport); !mainland {
+		return api.getP2PConfig(serial)
+	}
+	params := url.Values{
+		"groupId": {"-1"}, "limit": {"30"}, "offset": {"0"},
+		"filter": {"CONNECTION,P2P_V2,SECRET_KEY"},
+	}
+	req, err := http.NewRequest(http.MethodGet, api.host()+"/v3/devices/resources?"+params.Encode(), nil)
+	if err != nil {
+		return lookupFailure("lookup_request")
+	}
+	api.headers(req)
+	resp, err := api.http.Do(req)
+	if err != nil {
+		return lookupFailure("lookup_transport")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return lookupFailure("lookup_denied")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return lookupFailure("lookup_http")
+	}
+	const maxBody = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(data) > maxBody {
+		return lookupFailure("lookup_body")
+	}
+	return parseResources(data, serial)
+}
+
+func lookupFailure(stage string) (*p2pConfig, error) {
+	mainlandStage(stage)
+	return nil, errors.New(stage)
+}
+
+// Resolve the requested device only. Do not borrow fields from a different device.
+func deviceSection(body map[string]json.RawMessage, name, legacy, serial string) json.RawMessage {
+	raw, ok := body[name]
+	if !ok {
+		raw = body[legacy]
+	}
+	var byDevice map[string]json.RawMessage
+	if json.Unmarshal(raw, &byDevice) != nil {
+		return nil
+	}
+	return byDevice[serial]
+}
+
+func parseResources(data []byte, serial string) (*p2pConfig, error) {
+	var body map[string]json.RawMessage
+	if json.Unmarshal(data, &body) != nil || body == nil {
+		return lookupFailure("lookup_json")
+	}
+	var meta struct{ Code json.Number }
+	if json.Unmarshal(body["meta"], &meta) != nil || meta.Code == "" {
+		return lookupFailure("lookup_json")
+	}
+	switch meta.Code.String() {
+	case "200":
+	case "401", "403":
+		return lookupFailure("lookup_denied")
+	default:
+		return lookupFailure("lookup_rejected")
+	}
+	var devices []struct{ DeviceSerial string }
+	if json.Unmarshal(body["deviceInfos"], &devices) != nil {
+		return lookupFailure("lookup_schema")
+	}
+	found := 0
+	for _, d := range devices {
+		if d.DeviceSerial == serial {
+			found++
+		}
+	}
+	if serial == "" || found != 1 {
+		return lookupFailure("lookup_target")
+	}
+
+	var servers []apiServer
+	raw := deviceSection(body, "p2pInfos", "P2P", serial)
+	if json.Unmarshal(raw, &servers) != nil || len(servers) == 0 {
+		return lookupFailure("lookup_p2p")
+	}
+	for _, server := range servers {
+		if server.IP == "" || server.Port <= 0 || server.Port > 65535 {
+			return lookupFailure("lookup_p2p")
+		}
+	}
+	var auth struct {
+		SecretKey string
+		Version   json.Number
+	}
+	raw = deviceSection(body, "secretKeyInfos", "KMS", serial)
+	if json.Unmarshal(raw, &auth) != nil || auth.SecretKey == "" {
+		return lookupFailure("lookup_auth_metadata")
+	}
+	version, err := strconv.Atoi(auth.Version.String())
+	if err != nil || version < 0 {
+		return lookupFailure("lookup_auth_metadata")
+	}
+	var conn struct {
+		NetIP         string
+		WanIP         string
+		NetStreamPort json.Number
+	}
+	raw = deviceSection(body, "connectionInfos", "CONNECTION", serial)
+	if json.Unmarshal(raw, &conn) != nil || (conn.NetIP == "" && conn.WanIP == "") {
+		return lookupFailure("lookup_connection")
+	}
+	port, err := strconv.Atoi(conn.NetStreamPort.String())
+	if err != nil || port <= 0 || port > 65535 {
+		return lookupFailure("lookup_connection")
+	}
+	mainlandStage("lookup_ready")
+	return &p2pConfig{servers: servers, secretKey: auth.SecretKey, keyVersion: version,
+		netIP: conn.NetIP, wanIP: conn.WanIP, netStreamPort: port}, nil
+}

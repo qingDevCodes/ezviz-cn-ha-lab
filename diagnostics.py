@@ -7,6 +7,10 @@ MARKERS = {("cb1/" + stage).encode(): stage for stage in (
     "request", "offline_build", "session_format", "device_lookup",
     "stream_authorization", "session_create", "session_start", "waiting_video",
     "video_read", "invalid_video",
+    "lookup_request", "lookup_transport", "lookup_denied", "lookup_http",
+    "lookup_body", "lookup_json", "lookup_rejected", "lookup_schema",
+    "lookup_target", "lookup_p2p", "lookup_auth_metadata", "lookup_connection",
+    "lookup_ready",
 )}
 
 
