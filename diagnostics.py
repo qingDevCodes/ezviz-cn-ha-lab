@@ -46,6 +46,27 @@ BRANCHES = {f"cb1/shape/branch/{b}".encode(): b
             for b in ("native_root", "native_meta", "wrapper", "inner")}
 
 
+_COUNTS = {str(i).encode(): i for i in range(65)}
+_COUNTS[b"65plus"] = "65+"
+_ROOT_REASONS = {r.encode(): r for r in (
+    "extra_count", "missing_meta", "missing_secret", "missing_servers",
+    "name_format", "name_reserved", "not_null")}
+
+
+def _root_detail(lines):
+    # Return only complete and unambiguous sets of predeclared labels.
+    def one(prefix, choices):
+        values = {line[len(prefix):] for line in lines if line.startswith(prefix)}
+        return choices.get(values.pop()) if len(values) == 1 else None
+
+    root = one(b"cb1/shape/count/root/", _COUNTS)
+    secret = one(b"cb1/shape/count/secret/", {**_COUNTS, b"unknown": "unknown"})
+    reason = one(b"cb1/shape/reject/", _ROOT_REASONS)
+    if root and secret is not None and reason and ((root != 1) == (reason == "extra_count")):
+        return root, secret, reason
+    return ()
+
+
 @dataclass
 class Diagnostics:
     phase: str = "idle"
@@ -62,8 +83,10 @@ class Diagnostics:
 
     registration_fields: tuple = ()
     registration_branch: str = ""
+    root_detail: tuple = ()
 
     def child_output(self, data):
+        self.root_detail = ()
         self.registration_fields = ()
         self.registration_branch = ""
         if isinstance(data, bytes):
@@ -74,6 +97,8 @@ class Diagnostics:
                 branches = {BRANCHES[line] for line in lines if line in BRANCHES}
                 if len(branches) == 1:
                     self.registration_branch = branches.pop()
+                    if self.registration_branch == "native_root":
+                        self.root_detail = _root_detail(lines)
                     self.registration_fields = tuple(sorted({SHAPES[line] for line in lines
                                                              if line in SHAPES}))
 
@@ -108,4 +133,8 @@ class Diagnostics:
             report["registration_branch"] = self.registration_branch
             report["registration_fields"] = [
                 dict(scope=s, name=n, type=t) for s, n, t in self.registration_fields]
+        if self.root_detail:
+            root, secret, reason = self.root_detail
+            report["registration_extra_counts"] = {"root": root, "secret": secret}
+            report["registration_rejection"] = reason
         return report

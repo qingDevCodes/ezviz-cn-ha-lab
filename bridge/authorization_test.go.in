@@ -11,6 +11,28 @@ import (
 )
 
 func TestMainlandAuth(t *testing.T) {
+	if countLabel(64) != "64" || countLabel(65) != "65plus" {
+		t.Fatal("unbounded count")
+	}
+	for _, tc := range []struct{ suffix, root, secret, reason string }{
+		{`"serverInfos":[],"secret":{"data":"","version":1,"saltIndex":0,"x":1,"y":1},"x":null,"y":null`, "2", "2", "extra_count"},
+		{`"serverInfos":[],"secret":{"x":1},"private-id":null`, "1", "1", "name_format"},
+		{`"serverInfos":[],"secret":{},"auth_Status":null`, "1", "0", "name_reserved"},
+		{`"serverInfos":[],"secret":{},"optional":"private"`, "1", "0", "not_null"},
+		{`"serverInfos":[],"x":null`, "1", "unknown", "missing_secret"},
+		{`"secret":{},"x":null`, "1", "0", "missing_servers"},
+	} {
+		raw := []byte(`{"meta":{"code":200},` + tc.suffix + `}`)
+		if data, reason := registrationEnvelope(raw); reason != "auth_registration_extra" || data != nil {
+			t.Fatal("unexpected acceptance")
+		}
+		got := " " + strings.Join(registrationShape(raw), " ") + " "
+		for _, tag := range []string{"branch/native_root", "count/root/" + tc.root, "count/secret/" + tc.secret, "reject/" + tc.reason} {
+			if !strings.Contains(got, " shape/"+tag+" ") || strings.Contains(got, "private") {
+				t.Fatal("missing or unsafe rejection detail")
+			}
+		}
+	}
 	for _, tc := range []struct{ raw, branch string }{
 		{`{"meta":{"code":200},"secret":null,"timestamp":123}`, "native_root"},
 		{`{"meta":{"code":200,"timestamp":123},"serverInfos":[]}`, "native_meta"},
@@ -27,7 +49,7 @@ func TestMainlandAuth(t *testing.T) {
 		}
 	}
 	raw := []byte(`{"meta":{"code":200,"message":"sensitive"},"sensitive":true,"another":false,"serverInfos":[{"ip":"sensitive"}],"secret":{"data":"sensitive","saltIndex":null},"timestamp":123}`)
-	want := "shape/branch/native_root shape/meta/code/number shape/meta/message/string shape/root/meta/object shape/root/other/boolean shape/root/secret/object shape/root/serverInfos/array shape/root/timestamp/number shape/secret/data/string shape/secret/saltIndex/null"
+	want := "shape/branch/native_root shape/count/root/3 shape/count/secret/0 shape/meta/code/number shape/meta/message/string shape/reject/extra_count shape/root/meta/object shape/root/other/boolean shape/root/secret/object shape/root/serverInfos/array shape/root/timestamp/number shape/secret/data/string shape/secret/saltIndex/null"
 	if strings.Join(registrationShape(raw), " ") != want {
 		t.Fatal("unexpected field, value or duplicate in shape")
 	}

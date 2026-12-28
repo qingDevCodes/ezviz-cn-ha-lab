@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -215,10 +216,11 @@ func registrationShape(raw []byte) []string {
 	if root == nil {
 		return nil
 	}
+	rootCount, rootReason := checkNativeRoot(root)
 	branch := "wrapper"
 	if root["secret"] != nil || root["serverInfos"] != nil {
 		branch = "native_meta"
-		if !nativeRootOK(root) {
+		if rootReason != "" {
 			branch = "native_root"
 		}
 	} else if root["data"] != nil && len(root) == 2 {
@@ -257,7 +259,25 @@ func registrationShape(raw []byte) []string {
 	inner := object(root["data"])
 	describe("root", root, config)
 	describe("meta", object(root["meta"]), meta)
-	describe("secret", object(root["secret"]), fields)
+	secret := object(root["secret"])
+	describe("secret", secret, fields)
+	if branch == "native_root" {
+		seen["shape/reject/"+rootReason] = true
+		seen["shape/count/root/"+countLabel(rootCount)] = true
+		label := "unknown"
+		if secret != nil {
+			n := 0
+			for k := range secret {
+				switch k {
+				case "version", "saltIndex", "data":
+					continue
+				}
+				n++
+			}
+			label = countLabel(n)
+		}
+		seen["shape/count/secret/"+label] = true
+	}
 	describe("data", inner, config)
 	describe("data.meta", object(inner["meta"]), meta)
 	describe("data.secret", object(inner["secret"]), fields)
@@ -274,22 +294,55 @@ func registrationShape(raw []byte) []string {
 var extensionName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 var reservedName = regexp.MustCompile(`(?i)code|status|state|success|result|err|fail|den(y|ied)|allow|auth|permit|permission|access|reject|valid|block|limit|fault|reason|response|^ok$|^rc$|^ret|^meta$|^secret$|^data$|^saltindex$|^server|^version$|^config$|^message$|^p2p|^timestamp$`)
 
-func extensionAllowed(k string) bool {
-	return extensionName.MatchString(k) && !reservedName.MatchString(strings.ReplaceAll(k, "_", ""))
+func countLabel(n int) string {
+	if n > 64 {
+		return "65plus"
+	}
+	return strconv.Itoa(n)
 }
 
-// The only extra shape supported is a pair: one null at the root and
-// one JSON number inside secret. Neither field participates in authorization.
-func nativeRootOK(root map[string]json.RawMessage) bool {
-	for k, v := range root {
+func extensionRejection(k string) string {
+	if !extensionName.MatchString(k) {
+		return "name_format"
+	}
+	if reservedName.MatchString(strings.ReplaceAll(k, "_", "")) {
+		return "name_reserved"
+	}
+	return ""
+}
+
+// Count before shape deduplication. Report only a fixed reason, never a key.
+// Examine an individual extension only when there is exactly one.
+func checkNativeRoot(root map[string]json.RawMessage) (int, string) {
+	var name string
+	count := 0
+	for k := range root {
 		switch k {
 		case "meta", "secret", "serverInfos":
 			continue
 		}
-		return len(root) == 4 && root["meta"] != nil && root["secret"] != nil &&
-			root["serverInfos"] != nil && extensionAllowed(k) && string(v) == "null"
+		name = k
+		count++
 	}
-	return true
+	switch {
+	case count == 0:
+		return 0, ""
+	case count != 1:
+		return count, "extra_count"
+	case root["meta"] == nil:
+		return count, "missing_meta"
+	case root["secret"] == nil:
+		return count, "missing_secret"
+	case root["serverInfos"] == nil:
+		return count, "missing_servers"
+	}
+	if reason := extensionRejection(name); reason != "" {
+		return count, reason
+	}
+	if string(root[name]) != "null" {
+		return count, "not_null"
+	}
+	return count, ""
 }
 
 func nativeFieldsOK(fields map[string]json.RawMessage, extended bool) bool {
@@ -309,13 +362,13 @@ func nativeFieldsOK(fields map[string]json.RawMessage, extended bool) bool {
 		}
 		// RawMessage came from a validated JSON object. Quoted numbers,
 		// booleans and null must not be coerced.
-		return extensionAllowed(k) && len(v) > 0 && (v[0] == '-' || (v[0] >= '0' && v[0] <= '9'))
+		return extensionRejection(k) == "" && len(v) > 0 && (v[0] == '-' || (v[0] >= '0' && v[0] <= '9'))
 	}
 	return false
 }
 
 func nativeConfig(root map[string]json.RawMessage) string {
-	if !nativeRootOK(root) {
+	if _, reason := checkNativeRoot(root); reason != "" {
 		return "auth_registration_extra"
 	}
 	var meta map[string]json.RawMessage

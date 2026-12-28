@@ -190,7 +190,7 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 - 顶层包含 meta、secret、serverInfos，另有且仅有一个 JSON null 字段。
 - secret 包含 data、version、saltIndex，另有且仅有一个 JSON 数字字段。数字字符串不接受。
-- 两个扩展名都须为字母开头的 ASCII 标识符，长度不超过 64。保留字段名和常见状态、错误、权限类名称由 extensionAllowed 排除。该判断基于名称和类型，不能推断未知字段的业务含义。
+- 两个扩展名都须为字母开头的 ASCII 标识符，长度不超过 64。保留字段名和常见状态、错误、权限类名称由 extensionRejection 排除。该判断基于名称和类型，不能推断未知字段的业务含义。
 - 原有服务端状态、重复键、配置内容及服务列表检查继续执行。扩展字段不参与授权判断，不能替代缺失字段。通过检查后出现 auth_native_extension_pair 和 auth_native_config，不表示会话已经建立。
 
 历史脱敏摘要把同类型的未知名称合并为 other，无法确定数量或原名。此处每层各一项是待核验假设。仅用合成数据和内存 HTTP 替身调用上游解析器。真实响应可能仍因字段名、数量、格式或服务端状态停止。验收应继续检查建链及连续视频帧，不记录原始响应。
@@ -206,7 +206,21 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | wrapper | 顶层不符合单层 data 包装要求 |
 | inner | data 为对象，但未识别出受支持的配置或结果码 |
 
-每项仅含 scope、name、type。例如合成样例中 meta 下的 timestamp 类型为 number。允许的层级为 root、meta、data、data.meta、secret 和 data.secret。类型取 JSON 六类之一。字段仅使用固定协议名称，未知名称合并为 other，同层同名同类型去重。诊断词表比可接受的授权字段更宽，显示名称不意味着允许该响应通过。
+当分支为 native_root 时，registration_extra_counts 分别报告 root 和 secret 的额外字段数量。顶层排除 meta、secret 和 serverInfos，secret 内排除 data、version 和 saltIndex。计数发生在诊断名称合并之前，包含可显示但不在以上集合内的字段。0 至 64 直接显示，超过 64 统一显示 65+。secret 缺失或不是对象时显示 unknown。统计该层不代表已经校验通过。
+
+registration_rejection 与实际顶层校验共用判断，按以下顺序返回首个拒绝原因。
+
+| 标记 | 含义 |
+| --- | --- |
+| extra_count | 顶层额外字段超过一个 |
+| missing_meta / missing_secret / missing_servers | 扩展结构缺少对应基础字段，缺少 meta 通常在更早的结构检查中已停止 |
+| name_format | 名称不符合允许的字符、开头或长度规则 |
+| name_reserved | 命中保留名称或状态类规则，不代表云端拒绝授权 |
+| not_null | 顶层额外字段的值不是 JSON null |
+
+只输出固定分类与受限计数。没有提供名称片段、命中词或字段值。旧版摘要缺少计数时不能还原，标记不完整或冲突时省略这两项。原有授权条件与停止行为保持不变。
+
+registration_fields 每项仅含 scope、name、type。例如合成样例中 meta 下的 timestamp 类型为 number。允许的层级为 root、meta、data、data.meta、secret 和 data.secret。类型取 JSON 六类之一。字段仅使用固定协议名称，未知名称合并为 other，同层同名同类型去重。诊断词表比可接受的授权字段更宽，显示名称不意味着允许该响应通过。
 
 Go 输出和 Python 摘要分别使用白名单。不会保存原始键名、字段值、数组元素、地址、标识符、响应正文或其哈希。分支不唯一或缺失时省略字段详情。不得根据 other 猜测授权结果。只用合成响应验证，识别实际分支需另行授权后再运行一次新版。
 

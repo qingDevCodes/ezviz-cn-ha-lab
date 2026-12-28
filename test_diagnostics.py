@@ -63,6 +63,25 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
                         b"cb1/auth_registration_extra\n"):
             self.assertNotIn("registration_fields", await self.attempt(events=invalid))
 
+    async def test_root_detail(self):
+        events = (b"cb1/shape/branch/native_root\ncb1/shape/count/root/2\n"
+                  b"cb1/shape/count/secret/1\ncb1/shape/reject/extra_count\n"
+                  b"cb1/auth_registration_extra\n")
+        report = await self.attempt(events=events)
+        self.assertEqual(report["result"], "auth_registration_extra")
+        self.assertEqual(report["registration_rejection"], "extra_count")
+        self.assertEqual(report["registration_extra_counts"], dict(root=2, secret=1))
+        for invalid in (events + b"cb1/shape/count/root/1\n",
+                        events.replace(b"extra_count", b"private"),
+                        events.replace(b"extra_count", b"name_format"),
+                        events.replace(b"secret/1", b"secret/999999"),
+                        events.replace(b"native_root", b"native_meta"),
+                        events + b"cb1/auth_denied\n"):
+            report = await self.attempt(events=invalid)
+            self.assertNotIn("registration_rejection", report)
+            self.assertNotIn("registration_extra_counts", report)
+            self.assertNotIn("private", str(report))
+
     async def test_no_evidence(self):
         self.assertEqual((await self.attempt())["result"], "no_bridge_evidence")
 
