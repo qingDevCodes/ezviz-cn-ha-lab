@@ -3,6 +3,7 @@ package ezviz
 import (
 	"errors"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,9 +32,99 @@ func (s *session) mainlandDevice(src *net.UDPAddr) bool {
 	return s.deviceStreamPort == 0 || s.deviceStreamPort == src.Port
 }
 
+// Fixed, per-session observations only. The receive goroutine never logs packets.
+type dynamicEvidence struct{ bits atomic.Uint32 }
+
+const (
+	sawServer uint32 = 1 << iota
+	sawDevice
+	sawIgnored
+	sawDecodeFailure
+	sawSetup
+	sawMismatch
+	sawCandidate
+	sawReadFailure
+	sawPeerMismatch
+	sawEmptySetup
+	sawEndpointField
+)
+
+func (s *session) observeDynamic(src *net.UDPAddr) bool {
+	switch {
+	case s.mainlandServer(src):
+		s.evidence.bits.Or(sawServer)
+	case s.mainlandDevice(src):
+		s.evidence.bits.Or(sawDevice)
+	default:
+		if src != nil && src.IP.Equal(net.ParseIP(s.cfg.devicePublicIP)) {
+			s.evidence.bits.Or(sawPeerMismatch)
+		}
+		s.evidence.bits.Or(sawIgnored)
+		return false
+	}
+	return true
+}
+
+func (e *dynamicEvidence) stages() []string {
+	bits := e.bits.Load()
+	var stages []string
+	for _, m := range []struct {
+		flag  uint32
+		stage string
+	}{
+		{sawServer, "dynamic_server_rx"}, {sawDevice, "dynamic_device_rx"},
+		{sawIgnored, "dynamic_filtered"}, {sawDecodeFailure, "dynamic_decode_failed"},
+		{sawSetup, "dynamic_setup_reply"}, {sawMismatch, "dynamic_address_mismatch"},
+		{sawCandidate, "dynamic_announced"}, {sawReadFailure, "dynamic_read_failed"},
+		{sawPeerMismatch, "dynamic_peer_mismatch"},
+		{sawEmptySetup, "dynamic_setup_empty"}, {sawEndpointField, "dynamic_endpoint_field"},
+	} {
+		if bits&m.flag != 0 {
+			stages = append(stages, m.stage)
+		}
+	}
+	if bits&(sawDevice|sawServer) == 0 {
+		stages = append(stages, "dynamic_no_accepted_rx")
+	}
+	if bits&sawSetup != 0 && bits&sawCandidate == 0 {
+		stages = append(stages, "dynamic_no_candidate")
+	}
+	return stages
+}
+
+type setupWriter interface {
+	WriteToUDP([]byte, *net.UDPAddr) (int, error)
+}
+
+// Same setup datagram and destination list as upstream. No repeated attempt.
+func sendMainlandSetup(w setupWriter, servers []apiServer, setup []byte) string {
+	sent := 0
+	for _, srv := range servers {
+		ip := net.ParseIP(srv.IP)
+		if ip.To4() == nil || srv.Port < 1 || srv.Port > 65535 {
+			continue
+		}
+		n, err := w.WriteToUDP(setup, &net.UDPAddr{IP: ip, Port: srv.Port})
+		if err == nil && n == len(setup) {
+			sent++
+		}
+	}
+	if sent == 0 {
+		return "dynamic_send_failed"
+	}
+	if sent < len(servers) {
+		return "dynamic_send_partial"
+	}
+	return "dynamic_sent"
+}
+
 func (s *session) awaitMainlandPeer(limit time.Duration) error {
 	mainlandStage("dynamic_wait")
-	if s.waitFor(s.punchCh, limit) {
+	ready := s.waitFor(s.punchCh, limit)
+	for _, stage := range s.evidence.stages() {
+		mainlandStage(stage)
+	}
+	if ready {
 		s.mu.Lock()
 		peer := s.devicePeer
 		s.mu.Unlock()
@@ -41,6 +132,14 @@ func (s *session) awaitMainlandPeer(limit time.Duration) error {
 			mainlandStage("dynamic_peer")
 			return nil
 		}
+		mainlandStage("dynamic_peer_invalid")
+		return errors.New("invalid peer")
+	}
+	select {
+	case <-s.closeCh:
+		mainlandStage("dynamic_cancelled")
+		return errors.New("session closed")
+	default:
 	}
 	mainlandStage("dynamic_timeout")
 	return errors.New("no confirmed device endpoint")

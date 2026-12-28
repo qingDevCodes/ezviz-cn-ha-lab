@@ -39,6 +39,11 @@ func (t mainlandTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		req.URL.User != nil || req.Header.Get("sessionId") == "" {
 		return nil, errors.New("invalid mainland API request")
 	}
+	if useRegistrationV3 && useWakeQuery && req.Method == http.MethodPost &&
+		req.URL.String() == "https://api.ys7.com"+wakePath && req.Host == "api.ys7.com" &&
+		req.Body != nil && req.GetBody == nil && req.Header.Get("Content-Type") == "application/x-www-form-urlencoded" {
+		return t.next.RoundTrip(req)
+	}
 	if req.URL.Path == originalPath {
 		mainlandStage("auth_request")
 		return sendAuthorization(t.next, req, useRegistrationV3)

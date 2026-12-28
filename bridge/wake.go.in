@@ -1,0 +1,98 @@
+package ezviz
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Build-time opt-in only. A successful read does not prove the camera woke.
+const useWakeQuery = false
+const wakePath = "/api/device/queryAlgorithmConfig"
+
+func wakeResult(raw []byte) string {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || !distinctFields(raw) {
+		return "wake_schema"
+	}
+	if obj["meta"] != nil {
+		var meta struct{ Code json.Number }
+		if json.Unmarshal(obj["meta"], &meta) != nil || meta.Code == "" {
+			return "wake_schema"
+		}
+		if meta.Code.String() != "200" {
+			return "wake_rejected"
+		}
+	}
+	var rc json.Number
+	if json.Unmarshal(obj["resultCode"], &rc) != nil || rc == "" {
+		return "wake_schema"
+	}
+	switch rc.String() {
+	case "0":
+		return "wake_query_ok"
+	case "-1":
+		return "wake_unreachable"
+	default:
+		return "wake_rejected"
+	}
+}
+
+// Exactly one read of the selected camera. No redirects, retry, capture or PUT.
+func (a *apiClient) mainlandWake(serial string) error {
+	if !useWakeQuery {
+		mainlandStage("wake_disabled")
+		return nil
+	}
+	fail := func(stage string) error { mainlandStage(stage); return errors.New(stage) }
+	if _, ok := a.http.Transport.(mainlandTransport); !ok || serial == "" || a.sessionID == "" || !useRegistrationV3 {
+		return fail("wake_blocked")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	form := url.Values{"subSerial": {serial}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.ys7.com"+wakePath, strings.NewReader(form))
+	if err != nil {
+		return fail("wake_blocked")
+	}
+	req.GetBody = nil
+	a.headers(req)
+	mainlandStage("wake_query")
+	client := http.Client{Transport: a.http.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fail("wake_timeout")
+		}
+		return fail("wake_transport")
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 200:
+	case 401, 403:
+		return fail("wake_denied")
+	case 429:
+		return fail("wake_limited")
+	default:
+		return fail("wake_http")
+	}
+	const limit = 256 << 10
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if ctx.Err() != nil {
+		return fail("wake_timeout")
+	}
+	if err != nil || len(raw) > limit {
+		return fail("wake_schema")
+	}
+	stage := wakeResult(raw)
+	if stage != "wake_query_ok" {
+		return fail(stage)
+	}
+	mainlandStage(stage)
+	return nil
+}

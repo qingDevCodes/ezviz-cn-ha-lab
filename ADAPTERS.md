@@ -105,6 +105,28 @@ stages 表示曾经进入的阶段，并不保证该阶段已经完成。stop �
 go test bridge/connection/connection.go bridge/connection/connection_test.go
 ~~~
 
+### 可选的播放前查询
+
+[参考集成的唤醒服务](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/camera.py#L444)调用 get_detection_sensibility。[其配置流程](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/config_flow.py#L163)在 RTSP 测试前使用该查询。[国区客户端](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4070)也提供这一读取操作。源码未证明查询能唤醒国行 CB1，云端也可能返回缓存。延迟休眠、定时唤醒和云端抓图不在本实现内。
+
+[查询实现](bridge/wake.go.in)默认关闭。仅当用户选择此候选版时，使用下列命令离线检查和编译。编译不会运行摄像机。
+
+~~~sh
+python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --wake-query --test
+python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --wake-query --out ./cb1-bridge-wake
+~~~
+
+实际运行此候选版可能唤醒设备并消耗电量。仅在用户手动播放、目标唯一匹配、动态端口路径且 v3 配置检查通过时，在创建会话前发出一次读取检测灵敏度的 POST 请求。沿用当前登录和目标，不写配置、不请求截图、不跟随重定向、不重登、不轮询。4 秒内未能确认查询成功即停止。读取结果只检查状态，丢弃配置值。
+
+| 标记 | 判断范围 |
+| --- | --- |
+| wake_disabled / wake_query | 未启用 / 开始单次读取 |
+| wake_query_ok | 读取成功，设备是否已醒未知 |
+| wake_unreachable | SDK 将该业务结果归为设备离线或不可达，不能据此确认休眠 |
+| wake_denied / wake_limited / wake_http | HTTP 拒绝、限流或其他非成功状态 |
+| wake_timeout / wake_transport | 查询超时或传输失败 |
+| wake_blocked / wake_schema / wake_rejected | 前置条件不符、响应结构异常或业务未成功 |
+
 ## 动态端口协商
 
 适用于国区设备查询已匹配唯一目标，具备有效地址和必要的授权元数据，但 netStreamPort 缺失、为 JSON null 或空字符串的情况。固定端口有效时沿用原路径。显式零值、非法端口、地址不合格以及仅有局域网字段仍然停止。不会将 localStreamPort 用作外网端口，也不猜测、枚举或存储端口。
@@ -115,11 +137,27 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | --- | --- |
 | dynamic_required | 已识别端口缺失，允许继续授权，还未联系设备 |
 | dynamic_wait | 进入原有的 10 秒协商等待 |
-| dynamic_announced | 收到候选端口，尚未证明连接可用。异步响应可能早于等待标记 |
+| dynamic_announced | 收到候选端口，尚未证明连接可用。接收证据在等待结束时统一汇总 |
 | dynamic_peer | 已确认符合条件的回连，后续仍需实际媒体建链和解码 |
 | dynamic_timeout | 未能在限时内确认对端，终止本次操作，不再使用静态端口回退 |
 
-动态模式不增加查询或自动重连。上游一次会话内部可能发送多个协商报文。只有候选端口而没有回连时不会继续发起播放。此策略可能排除只能经中继播放的设备。没有新增电池唤醒、保活任务或设备配置修改。
+默认动态模式不增加查询，所有版本均不自动重连。上游一次会话内部可能发送多个协商报文。只有候选端口而没有回连时不会继续发起播放。此策略可能排除只能经中继播放的设备。可选查询仅在协商前执行，未添加保活任务或设备配置修改。
+
+[上游会话顺序](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L173)先进行 P2P 协商，确认回连后才请求播放。保留 10 秒协商和 15 秒媒体会话等待，外部首帧预算独立生效。默认 15 秒的 Python 首帧预算可能提前中止，使用候选版时应核对调用方预算。
+
+| 观察标记 | 可确认的信息 |
+| --- | --- |
+| dynamic_sent / dynamic_send_partial / dynamic_send_failed | 本机完成全部、部分或零个初始 UDP 写入。全部失败立即停止。本机写入成功无法证明对端收到 |
+| dynamic_no_accepted_rx / dynamic_filtered | 未收到来源符合规则的报文 / 有来源被过滤。两者可能同时出现 |
+| dynamic_server_rx / dynamic_device_rx | 来源符合服务列表或目标地址规则，尚未确认报文有效 |
+| dynamic_decode_failed / dynamic_read_failed | 协商报文解析失败 / UDP 接收异常。此时尚未解码视频 |
+| dynamic_setup_reply / dynamic_setup_empty | 识别到服务端建立会话的响应 / 其中存在候选信息区缺失或为空的响应 |
+| dynamic_endpoint_field / dynamic_no_candidate | 见到端点字段 / 已有服务端建立会话响应，但未接受候选 |
+| dynamic_address_mismatch / dynamic_peer_mismatch | 候选地址与目标不符 / 来自目标地址的报文未满足端口条件 |
+| dynamic_cancelled / dynamic_peer_invalid | 会话已关闭 / 回连通知后复核未通过 |
+| dynamic_media_wait / dynamic_media_timeout | 确认对端后等待媒体会话 / 媒体会话未按时就绪 |
+
+接收标记是一次等待期间的布尔汇总，输出顺序不代表报文顺序。不会记录地址、端口、原始报文、异常文本或设备标识。dynamic_timeout 本身不能区分休眠、网络丢包和协议差异。验收需在同一次用户授权的播放中观察 dynamic_peer、媒体会话与连续解码帧，不能只凭 wake_query_ok 判断成功。
 
 离线覆盖包括缺失端口进入模拟授权、候选与对端匹配、无回连超时、禁止向空端口发送。按上文运行解析样例和 build.py 的 --test 即可。未验证国行 CB1 的实际协商、唤醒和解码能力。使用新版需重新构建 Go 端并同步 Python 诊断模块。
 

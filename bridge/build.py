@@ -14,7 +14,7 @@ REV = "1c84d99212769dec3e43c3ebe7f2ecad2d02fc32"
 CLIENT = "d49c5c0254f9ae73a3293b9d8d14a5581f4a5768dac10d83df23ecd1ca13797c"
 
 
-def overlay(root, work, testing=False, registration=False):
+def overlay(root, work, testing=False, registration=False, wake=False):
     pkg = root / "pkg" / "ezviz"
     source = pkg / "client.go"
     original = source.read_text(encoding="utf-8")
@@ -69,6 +69,15 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     session = work / "session.go"
     session_overlay(pkg / "session.go", session)
     mapping[str(pkg / "session.go")] = str(session)
+    wake_file = work / "mainland_wake.go"
+    wake_text = (HERE / "wake.go.in").read_text(encoding="utf-8")
+    if wake:
+        switch = "const useWakeQuery = false"
+        if not registration or wake_text.count(switch) != 1:
+            raise SystemExit("wake query requires v3 and the expected template")
+        wake_text = wake_text.replace(switch, "const useWakeQuery = true")
+    wake_file.write_text(wake_text, encoding="utf-8")
+    mapping[str(pkg / wake_file.name)] = str(wake_file)
     helper = work / "mainland_dynamic.go"
     helper.write_bytes((HERE / "dynamic.go.in").read_bytes())
     mapping[str(pkg / helper.name)] = str(helper)
@@ -100,6 +109,8 @@ def main():
     parser.add_argument("checkout", type=Path)
     parser.add_argument("--registration-v3", action="store_true",
                         help="select experimental v3 registration instead of the legacy route")
+    parser.add_argument("--wake-query", action="store_true",
+                        help="opt in to one sensitivity query before dynamic setup (v3 only)")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--out", type=Path, default=Path("cb1-bridge"))
     args = parser.parse_args()
@@ -112,7 +123,7 @@ def main():
                                cwd=root):
         raise SystemExit("use a clean go2rtc checkout")
     with tempfile.TemporaryDirectory() as tmp:
-        path = overlay(root, Path(tmp), args.test, args.registration_v3)
+        path = overlay(root, Path(tmp), args.test, args.registration_v3, args.wake_query)
         tags = "ezviz_live"
         flags = ["-mod=readonly", "-overlay", str(path), "-tags", tags]
         files = [str(HERE / f) for f in ("main.go", "live.go")]

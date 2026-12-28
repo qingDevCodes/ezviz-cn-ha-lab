@@ -90,6 +90,29 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("registration_extra_counts", report)
             self.assertNotIn("private", str(report))
 
+    async def test_wake_and_dynamic_vocabulary(self):
+        from pathlib import Path
+        import re
+        from diagnostics import MARKERS
+        bridge = Path(__file__).parent / "bridge"
+        for name in ("dynamic.go.in", "dynamic.py", "wake.go.in"):
+            text = (bridge / name).read_text(encoding="utf-8")
+            for stage in re.findall(r'"((?:wake_|dynamic_)[a-z_]+)"', text):
+                self.assertIn(("cb1/" + stage).encode(), MARKERS)
+
+    async def test_dynamic_wait(self):
+        stages = ["wake_query", "wake_query_ok", "dynamic_sent", "dynamic_wait",
+                  "dynamic_server_rx", "dynamic_setup_reply", "dynamic_no_candidate",
+                  "dynamic_timeout"]
+        events = b"private\n" + b"".join(f"cb1/{s}\n".encode() for s in stages)
+        report = await self.attempt(events=events)
+        self.assertEqual(report["stages"], stages)
+        self.assertEqual(report["result"], "dynamic_timeout")
+        self.assertNotIn("private", str(report))
+        for stop in ("wake_denied", "dynamic_send_failed", "dynamic_media_timeout"):
+            report = await self.attempt(events=f"cb1/{stop}\n".encode())
+            self.assertEqual(report["result"], stop)
+
     async def test_no_evidence(self):
         self.assertEqual((await self.attempt())["result"], "no_bridge_evidence")
 

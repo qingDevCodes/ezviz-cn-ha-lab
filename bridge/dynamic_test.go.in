@@ -1,14 +1,77 @@
 package ezviz
 
 import (
+	"errors"
+	"io"
 	"net"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
+type fakeSetupWriter struct{ calls, ok int }
+
+func (f *fakeSetupWriter) WriteToUDP(p []byte, _ *net.UDPAddr) (int, error) {
+	f.calls++
+	if f.calls > f.ok {
+		return 0, errors.New("synthetic")
+	}
+	return len(p), nil
+}
+
+func checkWake(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		code       int
+		body, want string
+	}{
+		{200, `{"resultCode":"0"}`, "wake_query_ok"},
+		{200, `{"resultCode":0,"meta":{"code":403}}`, "wake_rejected"},
+		{200, `{"resultCode":-1}`, "wake_unreachable"},
+		{200, `{"resultCode":1}`, "wake_rejected"},
+		{200, `{"resultCode":0,"resultCode":1}`, "wake_schema"},
+		{200, `{"meta":{"code":200}}`, "wake_schema"},
+		{200, "private", "wake_schema"},
+		{302, "", "wake_http"}, {403, "", "wake_denied"}, {429, "", "wake_limited"},
+	} {
+		api := newAPIClient("https://api.ys7.com")
+		api.sessionID = "synthetic"
+		calls := 0
+		api.http.Transport = mainlandTransport{authMock(func(r *http.Request) (*http.Response, error) {
+			calls++
+			raw, _ := io.ReadAll(r.Body)
+			if r.Method != "POST" || r.URL.String() != "https://api.ys7.com/api/device/queryAlgorithmConfig" || string(raw) != "subSerial=synthetic" || r.GetBody != nil {
+				t.Fatal("unexpected query")
+			}
+			return &http.Response{StatusCode: tc.code, Header: http.Header{"Location": {"https://example.invalid"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}
+		err := api.mainlandWake("synthetic")
+		if !useWakeQuery {
+			if err != nil || calls != 0 {
+				t.Fatal("disabled query")
+			}
+		} else if calls != 1 || (err == nil) != (tc.want == "wake_query_ok") || (err != nil && err.Error() != tc.want) {
+			t.Fatal("query classification or retry")
+		}
+	}
+}
+
 // Only in-memory peers and channels. No network socket is created.
 func TestMainlandDynamic(t *testing.T) {
 	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}, punchCh: make(chan struct{}), closeCh: make(chan struct{})}
+	checkWake(t)
+	servers := []apiServer{{IP: "192.0.2.2", Port: 1234}, {IP: "192.0.2.3", Port: 1234}}
+	for n, want := range []string{"dynamic_send_failed", "dynamic_send_partial", "dynamic_sent"} {
+		w := &fakeSetupWriter{ok: n}
+		if sendMainlandSetup(w, servers, []byte{1}) != want || w.calls != 2 {
+			t.Fatal("setup write classification")
+		}
+	}
+	if !slices.Equal(s.evidence.stages(), []string{"dynamic_no_accepted_rx"}) {
+		t.Fatal("empty wait")
+	}
 	device := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 2345}
 	server := &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}
 	other := &net.UDPAddr{IP: device.IP, Port: 2346}
@@ -22,7 +85,32 @@ func TestMainlandDynamic(t *testing.T) {
 	if !s.mainlandDevice(device) {
 		t.Fatal("device callback was rejected")
 	}
+	s.handlePacket(nil, server)
+	if !slices.Equal(s.evidence.stages(), []string{"dynamic_server_rx"}) {
+		t.Fatal("server observation")
+	}
+	s.evidence.bits.Or(sawSetup)
+	s.handleSetupResponse(V3Message{})
+	if !slices.Contains(s.evidence.stages(), "dynamic_setup_empty") {
+		t.Fatal("empty reply")
+	}
+	if !slices.Contains(s.evidence.stages(), "dynamic_no_candidate") {
+		t.Fatal("missing candidate")
+	}
+	mismatch := "192.0.2.9:2345"
+	s.handleSetupResponse(V3Message{Attrs: []V3Attr{{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(mismatch))}, []byte(mismatch)...)}}})
+	if !slices.Contains(s.evidence.stages(), "dynamic_endpoint_field") || !slices.Contains(s.evidence.stages(), "dynamic_address_mismatch") || s.deviceStreamPort != 0 {
+		t.Fatal("unexpected candidate")
+	}
 	s.deviceStreamPort = device.Port
+	s.handlePacket(nil, other)
+	if !slices.Contains(s.evidence.stages(), "dynamic_peer_mismatch") {
+		t.Fatal("wrong callback")
+	}
+	s.handlePacket(nil, device)
+	if !slices.Contains(s.evidence.stages(), "dynamic_device_rx") {
+		t.Fatal("device observation")
+	}
 	if s.mainlandDevice(other) || !s.mainlandDevice(device) {
 		t.Fatal("candidate mismatch")
 	}
