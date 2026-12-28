@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from dynamic import client_overlay, session_overlay
+
 HERE = Path(__file__).resolve().parent
 REV = "1c84d99212769dec3e43c3ebe7f2ecad2d02fc32"
 CLIENT = "d49c5c0254f9ae73a3293b9d8d14a5581f4a5768dac10d83df23ecd1ca13797c"
 
 
-def overlay(root, work):
+def overlay(root, work, testing=False):
     pkg = root / "pkg" / "ezviz"
     source = pkg / "client.go"
     original = source.read_text(encoding="utf-8")
@@ -36,7 +38,7 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
             raise SystemExit("unexpected go2rtc playback stage")
         patched = patched.replace(point, f'mainlandStage("{stage}")\n\t' + point)
     patched = patched.replace(anchor, "p2p, err := lookupDevice(api, c.cfg.serial)")
-    modified.write_text(patched, encoding="utf-8")
+    modified.write_text(client_overlay(patched), encoding="utf-8")
     extension = work / "mainland.go"
     extension.write_bytes((HERE / "mainland.go.in").read_bytes())
     mapping = {str(source): str(modified), str(pkg / extension.name): str(extension)}
@@ -44,6 +46,16 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     resources.write_bytes((HERE / "resources.go.in").read_bytes())
     mapping[str(pkg / resources.name)] = str(resources)
     mapping[str(pkg / "mainland_connection.go")] = str(HERE / "connection" / "connection.go")
+    session = work / "session.go"
+    session_overlay(pkg / "session.go", session)
+    mapping[str(pkg / "session.go")] = str(session)
+    helper = work / "mainland_dynamic.go"
+    helper.write_bytes((HERE / "dynamic.go.in").read_bytes())
+    mapping[str(pkg / helper.name)] = str(helper)
+    if testing:
+        test = work / "mainland_dynamic_test.go"
+        test.write_bytes((HERE / "dynamic_test.go.in").read_bytes())
+        mapping[str(pkg / test.name)] = str(test)
     path = work / "overlay.json"
     path.write_text(json.dumps({"Replace": mapping}), encoding="utf-8")
     return path
@@ -64,10 +76,12 @@ def main():
                                cwd=root):
         raise SystemExit("use a clean go2rtc checkout")
     with tempfile.TemporaryDirectory() as tmp:
-        path = overlay(root, Path(tmp))
+        path = overlay(root, Path(tmp), args.test)
         flags = ["-mod=readonly", "-overlay", str(path), "-tags", "ezviz_live"]
         files = [str(HERE / f) for f in ("main.go", "live.go")]
         if args.test:
+            subprocess.run(["go", "test", *flags, "-run", "^TestMainlandDynamic$",
+                            "./pkg/ezviz"], cwd=root, env=env, check=True)
             cmd = ["go", "test", *flags, *files, str(HERE / "live_test.go")]
         else:
             cmd = ["go", "build", *flags, "-trimpath", "-o", str(args.out.resolve()), *files]

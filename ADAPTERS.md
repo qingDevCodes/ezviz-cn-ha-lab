@@ -89,9 +89,9 @@ stages 表示曾经进入的阶段，并不保证该阶段已经完成。stop �
 | connection_shape / connection_ambiguous | 结构无法识别，或存在重复和标识冲突 |
 | connection_local_only | 仅见局域网字段，没有外网地址字段 |
 | connection_address_missing / connection_address_invalid | 地址字段缺失，或没有符合当前路径的地址 |
-| connection_port_missing / connection_port_zero / connection_port_invalid | 流端口缺失或为空、为零、格式错误或越界 |
+| connection_port_missing / connection_port_zero / connection_port_invalid | 旧版缺失或为空。新版仍拒绝显式零值、格式错误和越界值 |
 
-[go2rtc 的传输实现](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L1187)可能在尚无对端信息时使用预先取得的地址和端口。当前实现遇到缺项就停止，不向占位地址发送、不猜测端口、不发备用请求。诊断只报告遇到的首个问题，旧版 lookup_connection 无法事后区分这些情况。
+[go2rtc 的传输实现](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L1187)可能在尚无对端信息时使用预先取得的地址和端口。旧版遇到缺失端口就停止。新版仅在目标地址已验证且端口缺失时启用下述动态路径。诊断只报告遇到的首个问题，旧版 lookup_connection 无法事后区分这些情况。
 
 ### 休眠相关证据
 
@@ -104,3 +104,21 @@ stages 表示曾经进入的阶段，并不保证该阶段已经完成。stop �
 ~~~sh
 go test bridge/connection/connection.go bridge/connection/connection_test.go
 ~~~
+
+## 动态端口协商
+
+适用于国区设备查询已匹配唯一目标，具备有效地址和必要的授权元数据，但 netStreamPort 缺失、为 JSON null 或空字符串的情况。固定端口有效时沿用原路径。显式零值、非法端口、地址不合格以及仅有局域网字段仍然停止。不会将 localStreamPort 用作外网端口，也不猜测、枚举或存储端口。
+
+[固定分支的会话实现](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L241)可以先联系服务端，再等待设备回连。[构建适配](bridge/dynamic.py)复用该流程，限制动态模式使用当前账号服务列表和目标设备地址。只接受同一目标的首个有效候选端口，若收到候选，回连必须匹配。未收到候选时允许来自目标地址的正常回连。地址匹配不能独立证明身份，仍依赖上游正常授权和会话处理。同一公网地址下有多台设备或 NAT 重映射时仍需验证。
+
+| 诊断阶段 | 含义 |
+| --- | --- |
+| dynamic_required | 已识别端口缺失，允许继续授权，还未联系设备 |
+| dynamic_wait | 进入原有的 10 秒协商等待 |
+| dynamic_announced | 收到候选端口，尚未证明连接可用。异步响应可能早于等待标记 |
+| dynamic_peer | 已确认符合条件的回连，后续仍需实际媒体建链和解码 |
+| dynamic_timeout | 未能在限时内确认对端，终止本次操作，不再使用静态端口回退 |
+
+动态模式不增加查询或自动重连。上游一次会话内部可能发送多个协商报文。只有候选端口而没有回连时不会继续发起播放。此策略可能排除只能经中继播放的设备。没有新增电池唤醒、保活任务或设备配置修改。
+
+离线覆盖包括缺失端口进入模拟授权、候选与对端匹配、无回连超时、禁止向空端口发送。按上文运行解析样例和 build.py 的 --test 即可。未验证国行 CB1 的实际协商、唤醒和解码能力。使用新版需重新构建 Go 端并同步 Python 诊断模块。

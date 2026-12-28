@@ -51,7 +51,7 @@ func TestResourceMapping(t *testing.T) {
 		name     string
 		expected int
 	}{
-		{"mainland", 2}, {"legacy_names", 2}, {"denied", 1}, {"missing_device", 1},
+		{"dynamic", 2}, {"mainland", 2}, {"legacy_names", 2}, {"denied", 1}, {"missing_device", 1},
 		{"mixed_devices", 1}, {"duplicate_device", 1}, {"bad_connection", 1},
 		{"invalid_json", 1}, {"missing_metadata", 1}, {"wrong_shape", 1},
 	}
@@ -65,6 +65,8 @@ func TestResourceMapping(t *testing.T) {
 				"connectionInfos": map[string]any{"DEMO": map[string]any{"wanIp": "192.0.2.2", "netStreamPort": "1234"}},
 			}
 			switch tc.name {
+			case "dynamic":
+				body["connectionInfos"] = map[string]any{"DEMO": map[string]string{"netIp": "192.0.2.1"}}
 			case "legacy_names":
 				for k, v := range map[string]string{"p2pInfos": "P2P", "connectionInfos": "CONNECTION", "secretKeyInfos": "KMS"} {
 					body[v] = body[k]

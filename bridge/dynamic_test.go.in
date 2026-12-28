@@ -1,0 +1,37 @@
+package ezviz
+
+import (
+	"net"
+	"testing"
+	"time"
+)
+
+// Only in-memory peers and channels. No network socket is created.
+func TestMainlandDynamic(t *testing.T) {
+	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}, punchCh: make(chan struct{}), closeCh: make(chan struct{})}
+	device := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 2345}
+	server := &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}
+	other := &net.UDPAddr{IP: device.IP, Port: 2346}
+	if !s.mainlandServer(server) || s.mainlandServer(device) || s.mainlandDevice(server) || s.mainlandDevice(nil) {
+		t.Fatal("source mismatch")
+	}
+	s.sendToDevice(nil) // nil socket must not be used before confirmation
+	if s.awaitMainlandPeer(0) == nil {
+		t.Fatal("no peer")
+	}
+	if !s.mainlandDevice(device) {
+		t.Fatal("device callback was rejected")
+	}
+	s.deviceStreamPort = device.Port
+	if s.mainlandDevice(other) || !s.mainlandDevice(device) {
+		t.Fatal("candidate mismatch")
+	}
+	if s.awaitMainlandPeer(0) == nil {
+		t.Fatal("announcement alone cannot confirm a peer")
+	}
+	s.devicePeer = device
+	close(s.punchCh)
+	if s.awaitMainlandPeer(time.Second) != nil || s.mainlandDevice(other) {
+		t.Fatal("peer pinning")
+	}
+}

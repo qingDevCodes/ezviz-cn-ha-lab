@@ -21,7 +21,10 @@ func TestConnection(t *testing.T) {
 		{"absent", `{"A":{"netStreamPort":1234}}`, "connection_address_missing"},
 		{"zero", `{"A":{"netIp":"192.0.2.1","netStreamPort":0}}`, "connection_port_zero"},
 		{"wrong port", `{"A":{"netIp":"192.0.2.1","netStreamPort":65536}}`, "connection_port_invalid"},
-		{"no substitution", `{"A":{"netIp":"192.0.2.1","localStreamPort":1234},"B":{"netStreamPort":1234}}`, "connection_port_missing"},
+		{"no substitution", `{"A":{"netIp":"192.0.2.1","localStreamPort":1234},"B":{"netStreamPort":1234}}`, ""},
+		{"null", `{"A":{"netIp":"192.0.2.1","netStreamPort":null}}`, ""},
+		{"blank", `{"A":{"netIp":"192.0.2.1","netStreamPort":" "}}`, ""},
+		{"literal", `{"A":{"netIp":"192.0.2.1","netStreamPort":"null"}}`, "connection_port_invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,7 +33,15 @@ func TestConnection(t *testing.T) {
 				if problem != tc.problem {
 					t.Fatalf("unexpected stage %q", problem)
 				}
-				if problem == "" && (got.address != "192.0.2.1" || got.port != 1234) {
+				dynamic := tc.name == "no substitution" || tc.name == "null" || tc.name == "blank"
+				if got.dynamic != dynamic {
+					t.Fatal("wrong dynamic policy")
+				}
+				expected := 1234
+				if dynamic {
+					expected = 0
+				}
+				if problem == "" && (got.address != "192.0.2.1" || got.port != expected) {
 					t.Fatal("unexpected endpoint")
 				}
 			}

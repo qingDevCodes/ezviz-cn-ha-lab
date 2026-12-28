@@ -1,0 +1,47 @@
+package ezviz
+
+import (
+	"errors"
+	"net"
+	"time"
+)
+
+func (s *session) mainlandServer(src *net.UDPAddr) bool {
+	if src == nil || src.Port <= 0 || src.Port > 65535 || src.IP.To4() == nil {
+		return false
+	}
+	for _, server := range s.cfg.p2pServers {
+		if server.Port == src.Port && src.IP.Equal(net.ParseIP(server.IP)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *session) mainlandDevice(src *net.UDPAddr) bool {
+	if src == nil || src.Port <= 0 || src.Port > 65535 || src.IP.To4() == nil ||
+		!src.IP.Equal(net.ParseIP(s.cfg.devicePublicIP)) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.devicePeer != nil {
+		return src.Port == s.devicePeer.Port && src.IP.Equal(s.devicePeer.IP)
+	}
+	return s.deviceStreamPort == 0 || s.deviceStreamPort == src.Port
+}
+
+func (s *session) awaitMainlandPeer(limit time.Duration) error {
+	mainlandStage("dynamic_wait")
+	if s.waitFor(s.punchCh, limit) {
+		s.mu.Lock()
+		peer := s.devicePeer
+		s.mu.Unlock()
+		if s.mainlandDevice(peer) {
+			mainlandStage("dynamic_peer")
+			return nil
+		}
+	}
+	mainlandStage("dynamic_timeout")
+	return errors.New("no confirmed device endpoint")
+}

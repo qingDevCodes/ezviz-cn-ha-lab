@@ -116,6 +116,11 @@ func parseResources(data []byte, serial string) (*p2pConfig, error) {
 	if problem != "" {
 		return lookupFailure(problem)
 	}
+	if conn.dynamic {
+		mainlandStage("dynamic_required")
+	} else if conn.port == 0 {
+		return lookupFailure("connection_port_invalid")
+	}
 	mainlandStage("lookup_ready")
 	return &p2pConfig{servers: servers, secretKey: auth.SecretKey, keyVersion: version,
 		wanIP: conn.address, netStreamPort: conn.port}, nil

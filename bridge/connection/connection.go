@@ -11,6 +11,7 @@ import (
 type connectionData struct {
 	address string
 	port    int
+	dynamic bool
 }
 
 // Match by exact serial only. A list must identify its own devices, even if
@@ -101,6 +102,7 @@ func parseConnection(body map[string]json.RawMessage, serial string) (connection
 		return out, "connection_address_missing"
 	}
 	port := strings.TrimSpace(string(row.NetStreamPort))
+	absent := port == "" || port == "null"
 	if len(port) > 0 && port[0] == '"' {
 		var value string
 		if json.Unmarshal(row.NetStreamPort, &value) != nil {
@@ -108,8 +110,9 @@ func parseConnection(body map[string]json.RawMessage, serial string) (connection
 		}
 		port = strings.TrimSpace(value)
 	}
-	if port == "" || port == "null" {
-		return out, "connection_port_missing"
+	if absent || port == "" {
+		out.dynamic = true
+		return out, ""
 	}
 	n, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
