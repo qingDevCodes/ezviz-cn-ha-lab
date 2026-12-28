@@ -132,7 +132,7 @@ func (s *session) mainlandSetup(msg V3Message, src *net.UDPAddr) (V3Message, boo
 		return V3Message{}, false
 	}
 	port, flags := setupCandidate(msg.Attrs, s.cfg.devicePublicIP)
-	s.evidence.history.observe(slot, msg, port != 0)
+	s.evidence.history.observe(slot, msg, port != 0, s.cfg.clientID)
 	s.evidence.bits.Or(flags | sawSetup)
 	if port == 0 {
 		return V3Message{}, false

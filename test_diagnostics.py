@@ -120,6 +120,16 @@ class DiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("dynamic_session_info", result["stages"])
         self.assertNotIn("private", str(result))
 
+    async def test_body_tag_privacy(self):
+        events = (b"cb1/dynamic_setup_body_tag\ncb1/dynamic_body_standalone\n"
+                  b"cb1/dynamic_body_matches_request=private\ncb1/dynamic_body_private\n"
+                  b"cb1/dynamic_body_no_followup\ncb1/dynamic_timeout\n")
+        result = await self.attempt(events=events)
+        self.assertEqual(result["stages"], ["dynamic_setup_body_tag", "dynamic_body_standalone",
+                                            "dynamic_body_no_followup", "dynamic_timeout"])
+        self.assertNotIn("private", str(result))
+        self.assertEqual(result["result"], "dynamic_timeout")
+
     async def test_dynamic_wait(self):
         stages = ["wake_query", "wake_query_ok", "dynamic_sent", "dynamic_wait",
                   "dynamic_server_rx", "dynamic_setup_reply", "dynamic_no_candidate",

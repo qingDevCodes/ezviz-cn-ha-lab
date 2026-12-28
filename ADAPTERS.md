@@ -181,18 +181,37 @@ python3 bridge/build.py "$GO2RTC_DIR" --registration-v3 --wake-query --out ./cb1
 
 [上游列出的错误类别](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/PROTOCOL.md#L168)没有指定国区状态字段。仅当没有容器和顶层端点、仅有一个未分类的 2 或 4 字节属性且其大端值与已知类别完全匹配时，才产生提示。可能误判，不改变流程，不作为设备状态或授权结论。不会输出原始属性、数值、地址、端口、报文或异常内容。没有可用端点时仍等待正常回连，超时即停。
 
+### 建立会话响应正文的 0x02 与后续候选
+
+旧版 f816f81 把正文中的 0x02 标成 dynamic_session_client_id。这个解释超出了现有证据。[扩展头说明](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/PROTOCOL.md#L70)将播放请求扩展头的 0x02 定义为客户端标识。[初始建立请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L344)把相同标识写在嵌套的 0x8C。[接收解码](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/v3.go#L362)从正文提取属性。不同位置的同号标签可能有不同语义。
+
+新版用 dynamic_setup_body_tag 标示此标签。仅对单独出现的四字节正文属性做内存比对，允许末尾有一个结束标记。以下后缀使用 dynamic_body_ 前缀。
+
+| 后缀 | 判断范围 |
+| --- | --- |
+| standalone / mixed / duplicate / wrong_width | 单独四字节、与其他属性共存、重复、单独但宽度不符。后三种不作数值解释 |
+| matches_request / ambiguous_match | 按发送端字节序比较，与本次请求标识相等 / 同时与上游列出的状态值重合。相等不能证实用途 |
+| zero / unclassified | 全零或未分类，不作成功判断 |
+| offline_hint / unavailable_hint / reject_hint | 与上游列出的状态值相符，但国区字段语义未经确认，仅供诊断 |
+| independent_reply / no_followup | 其他服务器另有回复 / 原等待期内未观察到任何曾返回单独四字节字段的服务器再发已解码控制消息 |
+| same_server_repeat / same_server_control | 同一服务器再次返回该结构 / 后续收到其他控制消息。未比较两次回复的值 |
+| same_server_candidate / candidate_after_match | 同一服务器随后给出通过原格式与目标检查的候选 / 此前还出现过与请求标识相等的字段 |
+| device_callback | 此后观察到来自符合目标条件的回连请求，确认连接仍需 dynamic_peer |
+
+这些标记只表示同一次尝试中的观察。没有证据表明响应正文可提供端口，或必须以此值补发请求。原有协商窗口内继续处理正常候选与回连，不把该字段用作地址、端口、授权凭据或重试依据。仅保留固定分类，不导出标识、数值、摘要、原始报文或服务器位置。旧日志无法还原比对结果。
+
 ### 仅含会话字段的回复与后续协商
 
 旧标记 dynamic_setup_session_field 汇总了六个[上游属性标签](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/v3.go#L49)。旧摘要不能还原具体标签。新版[观察逻辑](bridge/followup.go.in)只分类已通过来源检查并解码的控制消息。下表后缀都使用 dynamic_session_ 前缀。
 
 | 后缀 | 上游标签 | 解释边界 |
 | --- | --- | --- |
-| client_id | AttrClientID | 客户端标识类别 |
+| client_id（仅旧版） | AttrClientID | 旧名称仅供兼容，新版见上文 dynamic_setup_body_tag |
 | key / info | AttrSessionKey / AttrSessionInfo | [上游建立会话请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L332)使用这两个标签。响应方向的含义待核验 |
 | device_alt / stream | AttrDeviceSessionAlt / AttrStreamSession | [播放请求](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L414)中出现，不能当作端口 |
 | device | AttrDeviceSession | 设备会话类别，未确定国区响应布局 |
 
-only 表示单条建立会话响应仅含会话类字段，可带结束标记。mixed 表示同一响应还含其他属性。duplicate_tag 表示同一条消息内重复出现某类会话字段。empty_field 表示空字段。对客户端标识、流会话和备用设备会话，仅用 four_byte_field 或 unexpected_width 表示非空字段是否符合上游发送方的四字节宽度。其余非空字段仅记为 opaque_present。不解读字段内容，不拼接多条回复。
+only 表示单条建立会话响应仅含会话类字段，可带结束标记。mixed 表示同一响应还含其他属性。duplicate_tag 表示同一条消息内重复出现某类会话字段。empty_field 表示空字段。对正文 0x02、流会话和备用设备会话，仅用 four_byte_field 或 unexpected_width 表示非空字段是否符合上游发送方的四字节宽度。其余非空字段仅记为 opaque_present。除上述独立字段的分类比对外，不解读字段内容，不拼接多条回复。
 
 [上游流程](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L173)在初始协商后调用[播放请求及其转发](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L261)。目前没有依据表明国区个人账号需要先补发播放请求来获取端口。动态模式继续等待正常回连，不主动补发，也不延长等待。
 

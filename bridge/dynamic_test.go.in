@@ -145,7 +145,7 @@ func checkFollowup(t *testing.T) {
 		tag  byte
 		flag uint32
 	}{
-		{AttrSessionKey, sessionKeyTag}, {AttrClientID, sessionClientID},
+		{AttrSessionKey, sessionKeyTag}, {AttrClientID, sessionBodyTag},
 		{AttrSessionInfo, sessionInfoTag}, {AttrDeviceSessionAlt, sessionDeviceAltTag},
 		{AttrDeviceSession, sessionDeviceTag}, {AttrStreamSession, sessionStreamTag},
 	} {
@@ -168,12 +168,12 @@ func checkFollowup(t *testing.T) {
 	msg := V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{{Tag: AttrSessionInfo, Value: []byte("private")}}}
 	for _, kind := range []uint16{OpTransforCtrl, OpTransforData, OpPunchResponse} {
 		h := setupHistory{}
-		h.observe(0, msg, false)
-		h.observe(1, V3Message{MsgType: kind}, false)
+		h.observe(0, msg, false, 0)
+		h.observe(1, V3Message{MsgType: kind}, false, 0)
 		if !slices.Contains(h.stages(), "dynamic_session_no_same_server_followup") {
 			t.Fatal("independent response")
 		}
-		h.observe(0, V3Message{MsgType: kind}, false)
+		h.observe(0, V3Message{MsgType: kind}, false, 0)
 		if slices.Contains(h.stages(), "dynamic_session_no_same_server_followup") {
 			t.Fatal("later response missing")
 		}
@@ -198,7 +198,73 @@ func checkFollowup(t *testing.T) {
 	}
 }
 
+func checkBodyReply(t *testing.T) {
+	t.Helper()
+	id := uint32(0x41424344)
+	item := func(b ...byte) V3Attr { return V3Attr{Tag: AttrClientID, Value: b} }
+	echo := item(65, 66, 67, 68)
+	end := V3Attr{Tag: AttrEndMarker}
+	for _, tc := range []struct {
+		attrs []V3Attr
+		want  uint32
+	}{
+		{nil, 0}, {[]V3Attr{echo}, bodySolo | bodyEcho}, {[]V3Attr{echo, end}, bodySolo | bodyEcho},
+		{[]V3Attr{echo, echo}, bodyDuplicate}, {[]V3Attr{echo, {Tag: AttrSessionInfo}}, bodyMixed},
+		{[]V3Attr{item(1)}, bodyWidth}, {[]V3Attr{item(0, 0, 0, 0)}, bodySolo | bodyZero},
+		{[]V3Attr{item(0, 16, 16, 17)}, bodySolo | bodyOffline},
+		{[]V3Attr{item(0, 16, 16, 18)}, bodySolo | bodyUnavailable},
+		{[]V3Attr{item(0, 0, 14, 72)}, bodySolo | bodyRejected},
+		{[]V3Attr{item(68, 67, 66, 65)}, bodySolo | bodyUnknown},
+		{[]V3Attr{{Tag: AttrSessionKey, Value: echo.Value}}, 0},
+	} {
+		if bodyClass(tc.attrs, id) != tc.want {
+			t.Fatal("body classification")
+		}
+	}
+	if bodyClass([]V3Attr{item(0, 16, 16, 17)}, 0x101011) != bodySolo|bodyConflict {
+		t.Fatal("ambiguous hint")
+	}
+	s := &session{cfg: sessionConfig{mainlandDynamic: true, clientID: id, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}, {IP: "192.0.2.3", Port: 1234}}}}
+	server := &net.UDPAddr{IP: net.ParseIP("192.0.2.2"), Port: 1234}
+	second := &net.UDPAddr{IP: net.ParseIP("192.0.2.3"), Port: 1234}
+	msg := V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{echo}}
+	raw, err := EncodeV3Message(msg, nil)
+	if err != nil {
+		t.Fatal("synthetic body")
+	}
+	s.handlePacket(raw, server)
+	got := s.evidence.stages()
+	if !slices.Contains(got, "dynamic_body_matches_request") || !slices.Contains(got, "dynamic_body_no_followup") ||
+		slices.Contains(got, "dynamic_session_client_id") || strings.Contains(strings.Join(got, " "), "ABCD") || s.devicePeer != nil || s.deviceStreamPort != 0 {
+		t.Fatal("unexpected side effect")
+	}
+	addr := "192.0.2.1:2345"
+	candidate := V3Message{MsgType: OpTransforCtrl, Attrs: []V3Attr{{Tag: AttrEndMarker, Value: append([]byte{0x74, byte(len(addr))}, addr...)}}}
+	if _, ok := s.mainlandSetup(candidate, second); !ok {
+		t.Fatal("independent setup")
+	}
+	got = s.evidence.stages()
+	if !slices.Contains(got, "dynamic_body_independent_reply") || !slices.Contains(got, "dynamic_body_no_followup") || slices.Contains(got, "dynamic_body_candidate_after_match") {
+		t.Fatal("server isolation")
+	}
+	if _, ok := s.mainlandSetup(candidate, server); !ok {
+		t.Fatal("same server setup")
+	}
+	got = s.evidence.stages()
+	if !slices.Contains(got, "dynamic_body_candidate_after_match") || slices.Contains(got, "dynamic_body_no_followup") {
+		t.Fatal("followup classification")
+	}
+	var h setupHistory
+	h.observe(0, msg, false, id)
+	h.observe(0, msg, false, id)
+	h.observe(0, V3Message{MsgType: OpTransforData}, false, id)
+	if !slices.Contains(h.stages(), "dynamic_body_same_server_repeat") || !slices.Contains(h.stages(), "dynamic_body_same_server_control") {
+		t.Fatal("further messages")
+	}
+}
+
 func TestMainlandDynamic(t *testing.T) {
+	checkBodyReply(t)
 	checkFollowup(t)
 	checkSetupShapes(t)
 	s := &session{cfg: sessionConfig{mainlandDynamic: true, devicePublicIP: "192.0.2.1", p2pServers: []apiServer{{IP: "192.0.2.2", Port: 1234}}}, punchCh: make(chan struct{}), closeCh: make(chan struct{})}

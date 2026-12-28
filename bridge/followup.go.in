@@ -1,6 +1,7 @@
 package ezviz
 
 import (
+	"encoding/binary"
 	"net"
 	"sync/atomic"
 )
@@ -9,12 +10,14 @@ import (
 // Only the receive loop touches pending, indexed by configured server slot.
 // The waiting goroutine sees only the atomic fixed-vocabulary summary.
 type setupHistory struct {
-	pending map[int]bool
-	summary atomic.Uint32
+	pending     map[int]bool
+	summary     atomic.Uint32
+	bodySeen    map[int]bool
+	bodySummary atomic.Uint32
 }
 
 const (
-	sessionClientID uint32 = 1 << iota
+	sessionBodyTag uint32 = 1 << iota
 	sessionKeyTag
 	sessionInfoTag
 	sessionDeviceAltTag
@@ -40,7 +43,7 @@ const (
 func sessionAttribute(tag byte) uint32 {
 	switch tag {
 	case AttrClientID:
-		return sessionClientID
+		return sessionBodyTag
 	case AttrSessionKey:
 		return sessionKeyTag
 	case AttrSessionInfo:
@@ -76,7 +79,7 @@ func sessionShape(attrs []V3Attr) uint32 {
 		switch {
 		case len(a.Value) == 0:
 			bits |= sessionEmpty
-		case field == sessionClientID || field == sessionStreamTag || field == sessionDeviceAltTag:
+		case field == sessionBodyTag || field == sessionStreamTag || field == sessionDeviceAltTag:
 			if len(a.Value) == 4 {
 				bits |= sessionFour
 			} else {
@@ -97,7 +100,7 @@ func sessionShape(attrs []V3Attr) uint32 {
 
 // This observes ordering within one existing attempt. Neither a matching
 // server slot nor a session tag proves that two responses are correlated.
-func (h *setupHistory) observe(slot int, msg V3Message, candidate bool) {
+func (h *setupHistory) observe(slot int, msg V3Message, candidate bool, requestID uint32) {
 	if slot < 0 {
 		return
 	}
@@ -105,6 +108,7 @@ func (h *setupHistory) observe(slot int, msg V3Message, candidate bool) {
 	if msg.MsgType == OpTransforCtrl {
 		flags = sessionShape(msg.Attrs)
 	}
+	h.observeBody(slot, msg, flags, candidate, requestID)
 	if h.pending[slot] {
 		switch {
 		case msg.MsgType == OpTransforData:
@@ -143,7 +147,7 @@ func (h *setupHistory) stages() []string {
 		bit   uint32
 		label string
 	}{
-		{sessionClientID, "dynamic_session_client_id"},
+		{sessionBodyTag, "dynamic_setup_body_tag"},
 		{sessionKeyTag, "dynamic_session_key"},
 		{sessionInfoTag, "dynamic_session_info"},
 		{sessionDeviceAltTag, "dynamic_session_device_alt"},
@@ -169,7 +173,7 @@ func (h *setupHistory) stages() []string {
 			out = append(out, item.label)
 		}
 	}
-	return out
+	return append(out, h.bodyStages()...)
 }
 
 func (s *session) observeControl(msg V3Message, src *net.UDPAddr) {
@@ -178,6 +182,145 @@ func (s *session) observeControl(msg V3Message, src *net.UDPAddr) {
 	}
 	if msg.MsgType == OpPunchRequest && s.mainlandDevice(src) && s.evidence.history.summary.Load()&sessionOnly != 0 {
 		s.evidence.history.summary.Or(sessionCallback)
+		if s.evidence.history.bodySummary.Load()&bodySolo != 0 {
+			s.evidence.history.bodySummary.Or(bodyCallback)
+		}
 	}
-	s.evidence.history.observe(s.mainlandServerSlot(src), msg, false)
+	s.evidence.history.observe(s.mainlandServerSlot(src), msg, false, s.cfg.clientID)
+}
+
+// Tag 0x02 is defined as ClientID in an outgoing expand header. A setup
+// reply body uses a different namespace. Do not assign it that meaning.
+const (
+	bodySolo uint32 = 1 << iota
+	bodyMixed
+	bodyDuplicate
+	bodyWidth
+	bodyEcho
+	bodyZero
+	bodyOffline
+	bodyUnavailable
+	bodyRejected
+	bodyUnknown
+	bodyOtherServer
+	bodyRepeat
+	bodyLater
+	bodyCandidate
+	bodySilent
+	bodyEchoCandidate
+	bodyCallback
+	bodyConflict
+)
+
+// Only compare an isolated, four-byte field in a decoded setup response.
+// Never use it as a destination, credential, success code or command.
+func bodyClass(attrs []V3Attr, requestID uint32) uint32 {
+	if len(attrs) > 0 && attrs[len(attrs)-1].Tag == AttrEndMarker && len(attrs[len(attrs)-1].Value) == 0 {
+		attrs = attrs[:len(attrs)-1]
+	}
+	n := 0
+	for _, a := range attrs {
+		if a.Tag == AttrClientID {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return 0
+	case n != 1:
+		return bodyDuplicate
+	case len(attrs) != 1:
+		return bodyMixed
+	case len(attrs[0].Value) != 4:
+		return bodyWidth
+	}
+	raw := attrs[0].Value
+	v := binary.BigEndian.Uint32(raw)
+	hint := setupHint(raw)
+	switch {
+	case v == 0:
+		return bodySolo | bodyZero
+	case v == requestID && hint != 0:
+		return bodySolo | bodyConflict
+	case v == requestID:
+		return bodySolo | bodyEcho
+	case hint == sawOfflineHint:
+		return bodySolo | bodyOffline
+	case hint == sawUnavailableHint:
+		return bodySolo | bodyUnavailable
+	case hint == sawSetupRejectedHint:
+		return bodySolo | bodyRejected
+	default:
+		return bodySolo | bodyUnknown
+	}
+}
+
+// Receive loop only. Track by configured server slot; the bool records
+// whether a possible echo preceded a later candidate from this same slot.
+func (h *setupHistory) observeBody(slot int, msg V3Message, shape uint32, candidate bool, requestID uint32) {
+	var flags uint32
+	if msg.MsgType == OpTransforCtrl && shape&sessionBodyTag != 0 {
+		flags = bodyClass(msg.Attrs, requestID)
+	}
+	matched, seen := h.bodySeen[slot]
+	if seen {
+		switch {
+		case candidate && msg.MsgType == OpTransforCtrl:
+			flags |= bodyCandidate
+			if matched {
+				flags |= bodyEchoCandidate
+			}
+		case flags&bodySolo != 0:
+			flags |= bodyRepeat
+		default:
+			flags |= bodyLater
+		}
+	} else if len(h.bodySeen) > 0 && msg.MsgType == OpTransforCtrl {
+		flags |= bodyOtherServer
+	}
+	if flags&bodySolo != 0 {
+		if h.bodySeen == nil {
+			h.bodySeen = make(map[int]bool)
+		}
+		h.bodySeen[slot] = matched || flags&bodyEcho != 0
+	}
+	if flags != 0 {
+		h.bodySummary.Or(flags)
+	}
+}
+
+func (h *setupHistory) bodyStages() []string {
+	flags := h.bodySummary.Load()
+	if flags&bodySolo != 0 && flags&(bodyRepeat|bodyCandidate|bodyLater) == 0 {
+		flags |= bodySilent
+	}
+	var out []string
+	for _, item := range []struct {
+		bit   uint32
+		label string
+	}{
+		{bodySolo, "dynamic_body_standalone"},
+		{bodyMixed, "dynamic_body_mixed"},
+		{bodyDuplicate, "dynamic_body_duplicate"},
+		{bodyWidth, "dynamic_body_wrong_width"},
+		{bodyEcho, "dynamic_body_matches_request"},
+		{bodyZero, "dynamic_body_zero"},
+		{bodyOffline, "dynamic_body_offline_hint"},
+		{bodyUnavailable, "dynamic_body_unavailable_hint"},
+		{bodyRejected, "dynamic_body_reject_hint"},
+		{bodyUnknown, "dynamic_body_unclassified"},
+		{bodyOtherServer, "dynamic_body_independent_reply"},
+		{bodyRepeat, "dynamic_body_same_server_repeat"},
+		{bodyLater, "dynamic_body_same_server_control"},
+		{bodyCandidate, "dynamic_body_same_server_candidate"},
+		{bodySilent, "dynamic_body_no_followup"},
+		{bodyEchoCandidate, "dynamic_body_candidate_after_match"},
+		{bodyCallback, "dynamic_body_device_callback"},
+		{bodyConflict, "dynamic_body_ambiguous_match"},
+	} {
+		if flags&item.bit != 0 {
+			out = append(out, item.label)
+		}
+	}
+	return out
 }
