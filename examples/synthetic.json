@@ -1,0 +1,48 @@
+{
+  "frames": [
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "0"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "0.2"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "0.4"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "0.6"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "0.8"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "1"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "1.2"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "1.4"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "1.6"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "1.8"
+    },
+    {
+      "media_type": "video",
+      "best_effort_timestamp_time": "2"
+    }
+  ]
+}
