@@ -3,11 +3,18 @@ package ezviz
 import (
 	"errors"
 	"net/http"
+	"os"
 )
+
+// Stage names are constants. Do not forward underlying error messages.
+func mainlandStage(stage string) {
+	_, _ = os.Stderr.WriteString("cb1/" + stage + "\n")
+}
 
 // DialMainland uses the fresh result of a user-authorized SDK login.
 // The normal server-side authorization checks apply to every cloud request.
 func DialMainland(serial, session string) (*Client, error) {
+	mainlandStage("session_format")
 	if serial == "" || session == "" || extractUserID(session) == "" {
 		return nil, errors.New("unsupported mainland login result")
 	}

@@ -33,3 +33,28 @@ GOOS=linux GOARCH=amd64 python3 bridge/build.py "$GO2RTC_DIR" --out ./cb1-bridge
 - 上游需要从登录结果识别用户身份。如果真实国区会话格式不兼容，或 SDK 返回的账号服务域名不在允许范围内，流程会停止，不猜测身份、不改用其他账号或域名。
 - 即使格式兼容，仍需确认服务端接受该客户端及其设备访问权限。离线测试未覆盖实际设备列表响应、休眠唤醒、媒体建链、解码首帧延迟及停止后的电池状态。
 - 上游可能使用中继，出现画面也无法单独证明局域网直连。长期费用、HA 实体和前端展示尚未验证。请勿绑定自动轮询或缩略图刷新。
+
+## 分阶段诊断
+
+在 wait_closed() 返回之后读取本次尝试的摘要。报告仅使用固定阶段、编解码名称、计数、耗时和停止状态。请勿直接保存标准错误流、请求内容或异常原文。新版本需要重新编译 Go 端以获得阶段标记。
+
+```python
+await factory.wait_closed()
+summary = factory.diagnostics.report(player.state)
+```
+
+| result 或最后阶段 | 能确定的范围 |
+| --- | --- |
+| import / spawn / handoff | 本地依赖、进程启动或会话交接阶段 |
+| request / offline_build / session_format | 收到启动请求、禁用网络的构建或会话格式检查 |
+| device_lookup / stream_authorization | 查询设备或获取播放授权，尚未确认连接建立 |
+| session_create / session_start | 正在创建或建立媒体连接 |
+| waiting_video | 建流流程已返回，仍未看到受支持的视频单元 |
+| video_read / invalid_video | Go 端已读到视频或发现格式异常，需结合 Python 计数判断传输情况 |
+| partial_header / partial_unit / invalid_header / codec_changed | 进程间传输不完整、头部异常或编码改变 |
+| decoder_init / parse_error / decode_error | 初始化、解析或解码明确抛错 |
+| units_no_packet / packets_no_frame | 有输入但无解析包或无解码输出，可能在等待参数或关键帧，不能断言解码器异常 |
+| display_error / frames_delivered | 已解出画面，显示回调抛错或正常返回 |
+| no_bridge_evidence | 缺少可识别的阶段记录，无法归因 |
+
+stages 表示曾经进入的阶段，并不保证该阶段已经完成。stop 为控制器停止原因，first_frame_timeout 只说明总首帧期限已到。units、packets、frames、displayed 依次统计完整视频单元、解析包、解码帧和正常返回的显示回调。elapsed_ms 截止到开始回收子进程。forced_stop 和 cleanup_failed 记录清理结果。不要用一次回调证明画面连续或内容实时。

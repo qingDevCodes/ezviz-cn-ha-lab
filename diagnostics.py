@@ -1,0 +1,58 @@
+"""Local summaries only. Never store child output, media, identifiers or exceptions."""
+from dataclasses import dataclass
+from time import monotonic
+
+
+MARKERS = {("cb1/" + stage).encode(): stage for stage in (
+    "request", "offline_build", "session_format", "device_lookup",
+    "stream_authorization", "session_create", "session_start", "waiting_video",
+    "video_read", "invalid_video",
+)}
+
+
+@dataclass
+class Diagnostics:
+    phase: str = "idle"
+    error: str = ""
+    stages: tuple = ()
+    codec: str = ""
+    units: int = 0
+    packets: int = 0
+    frames: int = 0
+    displayed: int = 0
+    elapsed_ms: int = 0
+    forced_stop: bool = False
+    cleanup_failed: bool = False
+
+    def child_output(self, data):
+        if isinstance(data, bytes):
+            self.stages = tuple(dict.fromkeys(
+                MARKERS[line] for line in data.splitlines() if line in MARKERS))
+
+    def finish(self, start):
+        self.elapsed_ms = int((monotonic() - start) * 1000)
+
+    def report(self, state):
+        if state not in {"idle", "failed", "first_frame_timeout", "stalled",
+                         "limit", "release_failed", "playing", "starting"}:
+            state = "unknown"
+        if self.error:
+            result = self.error
+        elif self.displayed:
+            result = "frames_delivered"
+        elif self.frames:
+            result = "decoded_not_displayed"
+        elif self.packets:
+            result = "packets_no_frame"
+        elif self.units:
+            result = "units_no_packet"
+        elif self.phase in ("idle", "import", "spawn", "handoff"):
+            result = self.phase
+        elif self.stages:
+            result = self.stages[-1]
+        else:
+            result = "no_bridge_evidence"
+        return dict(result=result, stop=state, stages=list(self.stages),
+                    codec=self.codec, units=self.units, packets=self.packets,
+                    frames=self.frames, displayed=self.displayed, elapsed_ms=self.elapsed_ms,
+                    forced_stop=self.forced_stop, cleanup_failed=self.cleanup_failed)

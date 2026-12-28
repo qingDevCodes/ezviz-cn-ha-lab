@@ -40,12 +40,14 @@ func run(input io.Reader, output io.Writer, open opener) error {
 	if err != nil {
 		return invalid
 	}
+	stage("waiting_video")
 	var once sync.Once
 	release := func() { once.Do(s.close) }
 	defer release()
 	if input == os.Stdin {
 		go func() { reader.ReadByte(); release() }()
 	}
+	first := true
 	for {
 		codec, data, err := s.next()
 		if err != nil {
@@ -55,7 +57,12 @@ func run(input io.Reader, output io.Writer, open opener) error {
 			continue
 		}
 		if (codec != 4 && codec != 5) || len(data) < 4 || len(data) > 4<<20 {
+			stage("invalid_video")
 			return invalid
+		}
+		if first {
+			stage("video_read")
+			first = false
 		}
 		var header [5]byte
 		header[0] = codec
@@ -69,7 +76,12 @@ func run(input io.Reader, output io.Writer, open opener) error {
 	}
 }
 
+func stage(name string) {
+	_, _ = os.Stderr.WriteString("cb1/" + name + "\n")
+}
+
 func main() {
+	stage("request")
 	if run(os.Stdin, os.Stdout, dial) != nil {
 		os.Exit(1)
 	}

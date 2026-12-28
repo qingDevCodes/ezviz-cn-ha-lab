@@ -25,7 +25,17 @@ def overlay(root, work):
 func (c *Client) connectAuthenticated(api *apiClient) error {
     """
     modified = work / "client.go"
-    modified.write_text(original.replace(anchor, split + anchor), encoding="utf-8")
+    patched = original.replace(anchor, split + anchor)
+    for point, stage in [
+        (anchor, "device_lookup"),
+        ("secret, err := api.getP2PSecret()", "stream_authorization"),
+        ("sess, err := newSession(cfg)", "session_create"),
+        ("if err := sess.start(); err != nil {", "session_start"),
+    ]:
+        if patched.count(point) != 1:
+            raise SystemExit("unexpected go2rtc playback stage")
+        patched = patched.replace(point, f'mainlandStage("{stage}")\n\t' + point)
+    modified.write_text(patched, encoding="utf-8")
     extension = work / "mainland.go"
     extension.write_bytes((HERE / "mainland.go.in").read_bytes())
     mapping = {str(source): str(modified), str(pkg / extension.name): str(extension)}
