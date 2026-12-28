@@ -11,6 +11,10 @@ MARKERS = {("cb1/" + stage).encode(): stage for stage in (
     "lookup_body", "lookup_json", "lookup_rejected", "lookup_schema",
     "lookup_target", "lookup_p2p", "lookup_auth_metadata", "lookup_connection",
     "lookup_ready",
+    "connection_section_missing", "connection_target_missing", "connection_shape",
+    "connection_ambiguous", "connection_local_only", "connection_address_missing",
+    "connection_address_invalid", "connection_port_missing", "connection_port_zero",
+    "connection_port_invalid",
 )}
 
 

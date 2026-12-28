@@ -43,6 +43,7 @@ func (c *Client) connectAuthenticated(api *apiClient) error {
     resources = work / "mainland_resources.go"
     resources.write_bytes((HERE / "resources.go.in").read_bytes())
     mapping[str(pkg / resources.name)] = str(resources)
+    mapping[str(pkg / "mainland_connection.go")] = str(HERE / "connection" / "connection.go")
     path = work / "overlay.json"
     path.write_text(json.dumps({"Replace": mapping}), encoding="utf-8")
     return path

@@ -112,20 +112,11 @@ func parseResources(data []byte, serial string) (*p2pConfig, error) {
 	if err != nil || version < 0 {
 		return lookupFailure("lookup_auth_metadata")
 	}
-	var conn struct {
-		NetIP         string
-		WanIP         string
-		NetStreamPort json.Number
-	}
-	raw = deviceSection(body, "connectionInfos", "CONNECTION", serial)
-	if json.Unmarshal(raw, &conn) != nil || (conn.NetIP == "" && conn.WanIP == "") {
-		return lookupFailure("lookup_connection")
-	}
-	port, err := strconv.Atoi(conn.NetStreamPort.String())
-	if err != nil || port <= 0 || port > 65535 {
-		return lookupFailure("lookup_connection")
+	conn, problem := parseConnection(body, serial)
+	if problem != "" {
+		return lookupFailure(problem)
 	}
 	mainlandStage("lookup_ready")
 	return &p2pConfig{servers: servers, secretKey: auth.SecretKey, keyVersion: version,
-		netIP: conn.NetIP, wanIP: conn.WanIP, netStreamPort: port}, nil
+		wanIP: conn.address, netStreamPort: conn.port}, nil
 }

@@ -64,7 +64,7 @@ summary = factory.diagnostics.report(player.state)
 | lookup_request / lookup_transport / lookup_http / lookup_body | 请求构建、传输、HTTP 状态或响应读取异常 |
 | lookup_denied / lookup_rejected | HTTP 或业务层拒绝，未尝试重登 |
 | lookup_json / lookup_schema / lookup_target | 响应结构不符，或首批设备未唯一匹配 |
-| lookup_p2p / lookup_auth_metadata / lookup_connection | 对应设备分区缺失或数据格式与上游不兼容 |
+| lookup_p2p / lookup_auth_metadata / lookup_connection（旧版） | 对应设备分区缺失或数据格式与上游不兼容 |
 | lookup_ready | 已转换目标设备的必要字段，未证明授权或媒体建链成功 |
 | session_create / session_start | 正在创建或建立媒体连接 |
 | waiting_video | 建流流程已返回，仍未看到受支持的视频单元 |
@@ -76,3 +76,31 @@ summary = factory.diagnostics.report(player.state)
 | no_bridge_evidence | 缺少可识别的阶段记录，无法归因 |
 
 stages 表示曾经进入的阶段，并不保证该阶段已经完成。stop 为控制器停止原因，first_frame_timeout 只说明总首帧期限已到。units、packets、frames、displayed 依次统计完整视频单元、解析包、解码帧和正常返回的显示回调。elapsed_ms 截止到开始回收子进程。forced_stop 和 cleanup_failed 记录清理结果。不要用一次回调证明画面连续或内容实时。
+
+## 电池设备的连接字段与唤醒
+
+[国区客户端](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L338)把 connectionInfos 映射到 CONNECTION。[SDK 端点解析](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/hcnetsdk.py#L174)分别读取 localIp、localStreamPort 和 netIp、netStreamPort。后两项允许缺失。只出现局域网字段不能证明可用 RTSP，也不能证明设备休眠。
+
+[本项目解析器](bridge/connection/connection.go)支持按序列号索引的对象，另支持带唯一 deviceSerial 的列表作为兼容假设，后者尚无国行 CB1 样本证实。地址去空白后优先选择可用的 wanIp，否则检查同一记录的 netIp。仅接受符合此传输路径的非私有单播 IPv4，端口接受数字或十进制字符串。不得从其他摄像机借用字段。当前没有实现 IPv6 或局域网专用路径。
+
+| 新诊断标记 | 含义 |
+| --- | --- |
+| connection_section_missing / connection_target_missing | 响应缺少连接分区，或分区内没有目标条目 |
+| connection_shape / connection_ambiguous | 结构无法识别，或存在重复和标识冲突 |
+| connection_local_only | 仅见局域网字段，没有外网地址字段 |
+| connection_address_missing / connection_address_invalid | 地址字段缺失，或没有符合当前路径的地址 |
+| connection_port_missing / connection_port_zero / connection_port_invalid | 流端口缺失或为空、为零、格式错误或越界 |
+
+[go2rtc 的传输实现](https://github.com/pedropaulovc/go2rtc/blob/1c84d99212769dec3e43c3ebe7f2ecad2d02fc32/pkg/ezviz/session.go#L1187)可能在尚无对端信息时使用预先取得的地址和端口。当前实现遇到缺项就停止，不向占位地址发送、不猜测端口、不发备用请求。诊断只报告遇到的首个问题，旧版 lookup_connection 无法事后区分这些情况。
+
+### 休眠相关证据
+
+- [读取低电量保活状态](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L1836)只能说明存在状态查询。
+- [延迟休眠](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L4487)的文档只承诺请求额外清醒时间，未说明能唤醒休眠中的 CB1。
+- [休眠开关](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/camera.py#L703)会修改设备设置。当前适配器未调用这些方法，也未添加轮询、常驻保活或自动唤醒。
+
+只验证解析时可运行以下命令，使用内存合成样本，不加载账号或取流模块。
+
+~~~sh
+go test bridge/connection/connection.go bridge/connection/connection_test.go
+~~~
