@@ -2,6 +2,18 @@
 
 **默认关闭。** 这是一个供开发者接入的独立播放源，尚未在国行 CB1、Linux 主机或 Home Assistant 上验证。它不依赖 Windows 客户端，也不要求 P2P 先拿到候选端口。它依赖互联网和萤石云中继。
 
+## 官方公开资料复核（2026-12-28）
+
+**现阶段只建议离线研究。** 没有查到本项目获准使用国内个人账号直播接口的依据，也没有查到可供国行 Wi‑Fi CB1 在 HA 上长期免费使用的已授权加密中继。以下判断基于公开文档，没有访问用户账号或设备。
+
+- **账号使用范围。** [萤石服务协议](https://service.ezviz.com/policy?f=app&id=754&policy=1)第 5.3.1 条限制使用未经萤石开发、授权或认可的第三方软件和系统登录或使用服务。第 5.3.3、5.3.4 条还涉及逆向工程和衍生接入。个人拥有设备、能登录官方客户端或项目开源，都不能单独证明本项目获得了授权。
+- **个人账号费用。** [萤石云视频服务协议](https://service.ezviz.com/policy?f=app&id=142&policy=1)第 2.6 条区分软件免费和具体服务的使用条件。前述总协议第 3.3、3.5、3.7 条分别涉及收费变更、客户端云服务和开发者服务。不能据此推断官方 App 看直播需要付费，也无法推导出第三方长期免费取流权益。
+- **安全传输。** [萤石安全实践](https://www.ezviz.com/cn/trust-center/security/security-practices.html)说明其体系使用 AES 和 TLS。[EZOPEN 文档](https://open.ys7.com/help/1751)说明开发者可通过 SDK 播放加密流。两份资料均不足以确定个人账号 VTM 直播的受信端点、握手和证书校验方式。现有适配器的明文首包风险依然存在。
+- **开发者方案。** [开放平台价格页](https://open.ys7.com/cn/s/price)列出自注册起默认 40 天免费试用，[直播接入指南](https://open.ys7.com/help/1749)检索摘要写 120 天。具体期限存在出入，两处均为试用。此处不推算个人账号到期日，也不建议为验证而注册或开通。
+- **本地方案。** [HA 官方 EZVIZ 集成](https://www.home-assistant.io/integrations/ezviz/)使用 ezvizlife.com API 和摄像机局域网 RTSP。若具体型号和固件没有提供本地 RTSP，单独安装该集成无法补足直播能力。
+
+后续先找萤石明确认可的第三方接入渠道、适用机型清单、非试用的免费规则及安全传输规范。全部具备后再评估代码适配。以下保留此前离线研究的技术细节。
+
 ## 个人账号与费用
 
 [ezviz_rtsp 的云播放实现](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/cloud_stream.py)展示了如何打开、读取和关闭 VTM 流。国区取票和中继查询依据 [pyEzvizApiCN 的 cloud_stream.py](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/cloud_stream.py)，两者的地区接口不能直接互换。
