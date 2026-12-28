@@ -10,6 +10,23 @@
 
 **传输风险**　取票和中继查询使用校验证书的 HTTPS。[上游播放器](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py)的媒体连接使用普通 TCP，票据、设备标识和未加密画面可能被沿途读取。没有验证中继服务器身份的 TLS 保护。不要为适配器关闭设备加密。不要记录请求、播放地址、响应、原始异常或画面。
 
+## 传输与费用复核（2026-12-28）
+
+**暂不建议接入家庭 HA。** 本次只读本地缓存源码。结论限于下列版本的直播路径，无法据此判断官方 App 的传输方式、当前服务条款或某个账号的权益。
+
+| 路径 | 源码证据 | 对接入的影响 |
+| --- | --- | --- |
+| 取票与查询 | [适配器](vtm_source.py)用 HTTPS 访问授权和查询服务，然后按返回的公网 IPv4 和端口新建连接 | HTTPS 保护止于查询服务。公网地址检查不能验证直播中继身份 |
+| 直播首包 | [构造播放地址](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L552)时写入设备标识和票据。[首包构造](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L606)把完整地址放进消息，[封包](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L471)仅添加包头，[发送](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L242)直接写入套接字 | 当前适配器在收到第一帧之前就会通过普通 TCP 发出票据。此后拒绝加密帧、禁止重定向或缩短播放时间都无法保护首包 |
+| 其他传输 | 对照 [ezviz_rtsp 直播连接](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/streaming/cloud/protocol.py#L314)、[云录像回放](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L1598)与[对讲的 TLS 候选](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/streaming/cloud/_tts.py#L43) | 回放或对讲有 TLS 实现，未找到能直接用于国区 VTM 直播的对应配置。不能借用其他业务端口或假设某个端口支持 TLS |
+| 费用 | [请求参数](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/stream.py#L577)中的 `vip=0` 是客户端常量。该调用链没有提供可核验的免费期限、剩余额度或超额处理规则 | 个人账号能登录、App 能看、代码可免费获取或一次播放成功，均不足以证明第三方中继长期免费 |
+
+### 继续适配所需的证据
+
+1. 取得明确适用于国区个人账号直播的安全端点规范，包含服务名、端口来源和身份校验方法。实现时应在发送票据之前验证对端，校验失败立即终止，禁止回退普通 TCP。不能用关闭设备加密来解决传输问题。
+2. 核实官方条款或书面说明是否覆盖国行 CB1、个人账号与第三方 HA 使用，区分实时预览、云存储、开放平台和会员试用。确认时长或流量限制、是否依赖已有付费权益、超额是否收费及到期处理。若仅限试用、需订阅或条件不明，保持关闭。
+3. 在上述条件落实前，不用真机试播推断价格。现有两个开关只表达调用方意愿，不具备判定费用或安全传输的能力。
+
 ## 接入约定
 
 - [VtmBridge](vtm_source.py) 复用 [MainlandAccount](cn_account.py) 的 READY 会话和同次登录已获取的设备页。调用方提供 deviceInfos 和 resourceInfos（也接受 resources）。必须按指定序列号唯一匹配 CB1 和通道 1。型号缺失、目标不符或资源不唯一就停止。未实现额外的电池唤醒请求。
