@@ -174,17 +174,12 @@ func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Respons
 	if err != nil || len(raw) > max {
 		return fail("auth_body")
 	}
-	data, stage := authEnvelope(raw)
+	var data []byte
+	var stage string
 	if v3 {
-		if stage == "auth_meta_only" {
-			return fail("auth_registration_only")
-		}
-		if stage == "" {
-			var envelope struct{ Meta json.RawMessage }
-			if json.Unmarshal(raw, &envelope) != nil || len(envelope.Meta) == 0 {
-				return fail("auth_registration_schema")
-			}
-		}
+		data, stage = registrationEnvelope(raw)
+	} else {
+		data, stage = authEnvelope(raw)
 	}
 	if stage != "" {
 		return fail(stage)
@@ -197,4 +192,77 @@ func checkedAuthResponse(resp *http.Response, err error, v3 bool) (*http.Respons
 	copyResp.Header.Del("Content-Length")
 	mainlandStage("auth_response")
 	return copyResp, nil
+}
+
+// registrationEnvelope distinguishes a successful registration from an
+// explicit playback result. Never combine statuses and payloads across levels.
+func registrationEnvelope(raw []byte) ([]byte, string) {
+	top, stage := authEnvelope(raw)
+	if stage != "" && stage != "auth_meta_only" && stage != "auth_payload" {
+		return nil, stage
+	}
+	// authEnvelope has already validated the HTTP body, duplicate keys,
+	// any declared status, and any outer error.
+	var root map[string]json.RawMessage
+	if json.Unmarshal(raw, &root) != nil || root["meta"] == nil {
+		return nil, "auth_registration_schema"
+	}
+	mainlandStage("auth_registration_ok")
+	if _, hasResult := root["resultCode"]; hasResult {
+		if _, hasNested := root["data"]; hasNested {
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(root["data"], &inner) == nil &&
+				(inner["resultCode"] != nil || inner["secret"] != nil || inner["meta"] != nil) {
+				return nil, "auth_conflict"
+			}
+		}
+		if stage != "" {
+			return nil, stage
+		}
+		mainlandStage("auth_config_top")
+		return top, ""
+	}
+	if stage != "auth_meta_only" {
+		return nil, "auth_registration_schema"
+	}
+	if len(root) == 1 {
+		return nil, "auth_registration_only"
+	}
+	if root["secret"] != nil || root["serverInfos"] != nil {
+		return nil, "auth_config_no_status"
+	}
+	// Experimental compatibility with exactly one wrapper in the same
+	// response. No recursive search and no extra HTTP requests.
+	nested, ok := root["data"]
+	if !ok || len(root) != 2 {
+		return nil, "auth_registration_extra"
+	}
+	if bytes.Equal(bytes.TrimSpace(nested), []byte("null")) {
+		return nil, "auth_registration_empty"
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(nested, &inner) != nil || inner == nil {
+		return nil, "auth_registration_shape"
+	}
+	if len(inner) == 0 {
+		return nil, "auth_registration_empty"
+	}
+	if inner["data"] != nil {
+		return nil, "auth_conflict"
+	}
+	result, reason := authEnvelope(nested)
+	if inner["resultCode"] == nil {
+		if reason == "auth_denied" || reason == "auth_limited" || reason == "auth_rejected" {
+			return nil, reason
+		}
+		if inner["secret"] != nil || inner["serverInfos"] != nil {
+			return nil, "auth_config_no_status"
+		}
+		return nil, "auth_registration_extra"
+	}
+	if reason != "" {
+		return nil, reason
+	}
+	mainlandStage("auth_config_nested")
+	return result, ""
 }

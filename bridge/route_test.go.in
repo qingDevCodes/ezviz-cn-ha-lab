@@ -1,6 +1,7 @@
 package ezviz
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +31,20 @@ func TestMainlandRoute(t *testing.T) {
 		{true, 200, `{"meta":{"code":403},"resultCode":"0"}`, "auth_denied"},
 		{true, 200, `{"resultCode":"0","secret":{"data":"synthetic"}}`, "auth_registration_schema"},
 		{true, 200, `{"meta":{"code":"200"},"resultCode":0,"secret":{"data":"synthetic"}}`, ""},
+		{true, 200, `{"meta":{"code":200},"data":{}}`, "auth_registration_empty"},
+		{true, 200, `{"meta":{"code":200},"data":null}`, "auth_registration_empty"},
+		{true, 200, `{"meta":{"code":200},"data":[]}`, "auth_registration_shape"},
+		{true, 200, `{"meta":{"code":200},"other":"private"}`, "auth_registration_extra"},
+		{true, 200, `{"meta":{"code":200},"secret":{"data":"synthetic"}}`, "auth_config_no_status"},
+		{true, 200, `{"meta":{"code":200},"data":{"secret":{"data":"synthetic"}}}`, "auth_config_no_status"},
+		{true, 200, `{"meta":{"code":200},"data":{"resultCode":0,"secret":{"data":"synthetic"}}}`, ""},
+		{true, 200, `{"meta":{"code":"200"},"data":{"resultCode":"0","secret":{"data":"synthetic"}}}`, ""},
+		{true, 200, `{"meta":{"code":200},"data":{"resultCode":403,"secret":{"data":"synthetic"}}}`, "auth_denied"},
+		{true, 200, `{"meta":{"code":200},"resultCode":403,"data":{"resultCode":0,"secret":{"data":"synthetic"}}}`, "auth_denied"},
+		{true, 200, `{"meta":{"code":200},"resultCode":0,"data":{"resultCode":403},"secret":{"data":"synthetic"}}`, "auth_conflict"},
+		{true, 200, `{"meta":{"code":200},"data":{"resultCode":0,"resultCode":403}}`, "auth_schema"},
+		{true, 200, `{"meta":{"code":200},"data":{"resultCode":0}}`, "auth_payload"},
+		{false, 200, `{"meta":{"code":200},"data":{"resultCode":0,"secret":{"data":"synthetic"}}}`, "auth_meta_only"},
 	} {
 		calls := 0
 		mock := authMock(func(r *http.Request) (*http.Response, error) {
@@ -54,7 +69,15 @@ func TestMainlandRoute(t *testing.T) {
 		})
 		resp, err := sendAuthorization(mock, in, tc.v3)
 		if resp != nil {
+			var decoded struct {
+				ResultCode string
+				Secret     struct{ Data string }
+			}
+			decodeErr := json.NewDecoder(resp.Body).Decode(&decoded)
 			resp.Body.Close()
+			if decodeErr != nil || decoded.ResultCode != "0" || decoded.Secret.Data != "synthetic" {
+				t.Fatal("unusable normalized response")
+			}
 		}
 		if calls != 1 || in.URL.Path != originalPath || in.Body != nil {
 			t.Fatal("mutated or repeated request")

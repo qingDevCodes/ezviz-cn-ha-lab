@@ -159,8 +159,18 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 | auth_not_found | HTTP 404，当前请求的资源未找到或服务端不公开 |
 | auth_method_not_allowed | HTTP 405，服务端不接受当前请求方法 |
 | auth_route_blocked | 本地请求不符合固定路由约束，停止发送 |
-| auth_registration_only | 仅返回注册成功状态，没有 go2rtc 所需的结果码，不进入媒体建链 |
+| auth_registration_ok | v3 通用状态成功，尚未确认直播授权 |
+| auth_config_top / auth_config_nested | 顶层或单层 data 中的直播授权通过结构校验，尚未验证建链和首帧 |
+| auth_registration_only | 顶层只有 meta 注册回执 |
+| auth_registration_empty / auth_registration_shape | data 为空或类型不符合预期 |
+| auth_registration_extra | 有其他字段，未识别出可用的授权结构 |
+| auth_config_no_status | 存在配置字段但缺少对应的 resultCode |
+| auth_conflict | 状态冲突或授权层级不明确，停止处理 |
 | auth_registration_schema | 缺少 v3 预期的通用状态，停止处理 |
+
+[参考客户端的调用位置](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/streaming/local/session.py#L2051)将注册作为 SDK 预览的准备步骤，没有将注册返回值传给 go2rtc。这里没有据此增加第二次云请求。
+
+旧版在通用状态成功但顶层没有 resultCode 时即报告 auth_registration_only，历史结果无法判定是否含有嵌套配置。新版仅在外层为 meta 和 data 两项时尝试解析单层 data，要求内层明确返回 resultCode 为 0 并通过原有配置校验。该结构是兼容性假设，仅用合成数据验证。登录阶段是否要求验证码与直播授权分别判断。
 
 候选构建同时要求明确的 v3 成功状态和原有的直播授权响应。不会凭注册成功补造授权内容。合成样本验证了请求选择、表单编码、拒绝、状态冲突和不重试逻辑，未验证真实服务返回两种结果的组合。
 
