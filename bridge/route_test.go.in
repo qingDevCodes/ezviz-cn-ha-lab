@@ -16,11 +16,33 @@ func (f authMock) RoundTrip(r *http.Request) (*http.Response, error) { return f(
 func TestMainlandRoute(t *testing.T) {
 	// Exercise the real go2rtc decoder with a local, one-call HTTP substitute.
 	body := `{"meta":{"code":200},"secret":{"version":1,"saltIndex":0,"data":"[` + strings.Repeat("0,", 31) + `1]"}}`
+	extended := strings.Replace(body, `"secret":{`, `"serverInfos":[],"optional":null,"secret":{"revision":2,`, 1)
+	extended = strings.Replace(extended, "200", `200,"message":"synthetic","moreInfo":null`, 1)
 	for _, tc := range []struct {
 		raw  string
 		want string
 	}{
 		{body, ""},
+		{extended, ""},
+		{strings.Replace(extended, "200", "403", 1), "auth_denied"},
+		{strings.Replace(extended, "200", "429", 1), "auth_limited"},
+		{strings.Replace(extended, `"optional":null`, `"resultCode":403`, 1), "auth_denied"},
+		{strings.Replace(extended, "optional", "status", 1), "auth_registration_extra"},
+		{strings.Replace(extended, "optional", "data", 1), "auth_conflict"},
+		{strings.Replace(extended, "optional", "META", 1), "auth_schema"},
+		{strings.Replace(extended, "optional", "errorCode", 1), "auth_registration_extra"},
+		{strings.Replace(extended, `"optional":null`, `"optional":0`, 1), "auth_registration_extra"},
+		{strings.Replace(extended, `"optional":null`, `"optional":null,"more":null`, 1), "auth_registration_extra"},
+		{strings.Replace(extended, `"optional":null,`, "", 1), "auth_native_fields"},
+		{strings.Replace(extended, `"revision":2,`, "", 1), "auth_native_fields"},
+		{strings.Replace(extended, "revision", "auth_status", 1), "auth_native_fields"},
+		{strings.Replace(extended, "revision", "resultCode", 1), "auth_native_fields"},
+		{strings.Replace(extended, "revision", "Version", 1), "auth_schema"},
+		{strings.Replace(extended, `"revision":2`, `"revision":"2"`, 1), "auth_native_fields"},
+		{strings.Replace(extended, `"revision":2`, `"revision":2,"more":1`, 1), "auth_native_fields"},
+		{strings.Replace(extended, `"version":1`, `"version":256`, 1), "auth_native_fields"},
+		{strings.Replace(extended, "[0,", "[", 1), "auth_native_format"},
+		{strings.Replace(extended, "[]", "[{}]", 1), "auth_native_servers"},
 		{strings.Replace(body, "200", "403", 1), "auth_denied"},
 		{strings.Replace(body, "200", "429", 1), "auth_limited"},
 		{strings.Replace(body, "200", `"200"`, 1), "auth_registration_schema"},
@@ -40,22 +62,24 @@ func TestMainlandRoute(t *testing.T) {
 			t.Fatalf("native classification: got %s, want %s", why, tc.want)
 		}
 	}
-	for _, checked := range []bool{false, true} {
-		api := newAPIClient("https://api.ys7.com")
-		api.sessionID = "synthetic"
-		calls := 0
-		mock := authMock(func(r *http.Request) (*http.Response, error) {
-			calls++
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
-		})
-		api.http.Transport = mock
-		if checked {
-			api.http.Transport = mainlandTransport{mock}
-		}
-		cfg, err := api.getP2PSecret()
-		if calls != 1 || (err == nil) != (checked && useRegistrationV3) ||
-			(err == nil && (cfg == nil || len(cfg.key) != 32 || cfg.key[31] != 1)) {
-			t.Fatal("unexpected native decoder result")
+	for _, body := range []string{body, extended} {
+		for _, checked := range []bool{false, true} {
+			api := newAPIClient("https://api.ys7.com")
+			api.sessionID = "synthetic"
+			calls := 0
+			mock := authMock(func(r *http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			api.http.Transport = mock
+			if checked {
+				api.http.Transport = mainlandTransport{mock}
+			}
+			cfg, err := api.getP2PSecret()
+			if calls != 1 || (err == nil) != (checked && useRegistrationV3) ||
+				(err == nil && (cfg == nil || len(cfg.key) != 32 || cfg.key[31] != 1)) {
+				t.Fatal("unexpected native decoder result")
+			}
 		}
 	}
 	const value = "synthetic +&="

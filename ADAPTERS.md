@@ -180,9 +180,20 @@ go test bridge/connection/connection.go bridge/connection/connection_test.go
 
 [国区客户端的通用成功判断](https://github.com/liuzexier/pyEzvizApiCN/blob/717a768185ccbb92f09eacf3f9273352696d8a91/pyezvizapi/client.py#L700)支持数字 meta.code 为 200。[参考注册操作](https://github.com/tarasifua/ezviz_rtsp/blob/cffa01c5bc742dc01c35858b5e9b528c10b76364/custom_components/ezviz_rtsp/pyezvizapi/cloud/operations/settings.py#L1181)使用通用成功检查。两处代码均不能证明具体型号能直播。
 
-仅在显式选择 v3 且顶层没有 resultCode 时，适配器检查顶层数字 meta.code 为 200、同层 secret 结构和可选服务列表。缺少字段、未知顶层字段、重复键、跨层拼接或冲突状态均停止。存在 resultCode 时仍按原规则检查，不以通用成功覆盖拒绝。旧版 auth_config_no_status 无法区分只有服务列表、顶层完整配置和嵌套配置。
+仅在显式选择 v3 且顶层没有 resultCode 时，适配器检查顶层数字 meta.code 为 200、同层 secret 结构和可选服务列表。缺少必要字段、下述兼容范围以外的未知顶层字段、重复键、跨层拼接或冲突状态均停止。存在 resultCode 时仍按原规则检查，不以通用成功覆盖拒绝。旧版 auth_config_no_status 无法区分只有服务列表、顶层完整配置和嵌套配置。
 
 构建时仅在临时覆盖层中修改已核对摘要的上游解析器，直接读取原始状态，不补写 resultCode。模拟测试覆盖单次请求和上游解析器，未验证真实响应。后续验收应依次区分配置解析、会话建立和连续视频帧交付。仅记录固定诊断标记，不记录响应正文。
+
+### v3 原生配置的成对扩展字段
+
+旧版会在 native_root 处拒绝所有额外顶层字段。新版保留原结构，并仅在原生 v3 分支中兼容以下组合。
+
+- 顶层包含 meta、secret、serverInfos，另有且仅有一个 JSON null 字段。
+- secret 包含 data、version、saltIndex，另有且仅有一个 JSON 数字字段。数字字符串不接受。
+- 两个扩展名都须为字母开头的 ASCII 标识符，长度不超过 64。保留字段名和常见状态、错误、权限类名称由 extensionAllowed 排除。该判断基于名称和类型，不能推断未知字段的业务含义。
+- 原有服务端状态、重复键、配置内容及服务列表检查继续执行。扩展字段不参与授权判断，不能替代缺失字段。通过检查后出现 auth_native_extension_pair 和 auth_native_config，不表示会话已经建立。
+
+历史脱敏摘要把同类型的未知名称合并为 other，无法确定数量或原名。此处每层各一项是待核验假设。仅用合成数据和内存 HTTP 替身调用上游解析器。真实响应可能仍因字段名、数量、格式或服务端状态停止。验收应继续检查建链及连续视频帧，不记录原始响应。
 
 ### 注册响应字段诊断
 

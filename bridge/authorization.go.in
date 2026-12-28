@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -217,11 +218,8 @@ func registrationShape(raw []byte) []string {
 	branch := "wrapper"
 	if root["secret"] != nil || root["serverInfos"] != nil {
 		branch = "native_meta"
-		for k := range root {
-			if k != "secret" && k != "serverInfos" && k != "meta" {
-				branch = "native_root"
-				break
-			}
+		if !nativeRootOK(root) {
+			branch = "native_root"
 		}
 	} else if root["data"] != nil && len(root) == 2 {
 		branch = "inner"
@@ -271,15 +269,54 @@ func registrationShape(raw []byte) []string {
 	return out
 }
 
-// Native v3 success is numeric meta.code=200. Only accept a complete,
-// same-level configuration. No guesses about wrappers or extra status fields.
-func nativeConfig(root map[string]json.RawMessage) string {
-	for k := range root {
+// Restrict extensions to ordinary protocol identifiers. Never print a key.
+// Reject status-like names even when their value matches the observed type.
+var extensionName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+var reservedName = regexp.MustCompile(`(?i)code|status|state|success|result|err|fail|den(y|ied)|allow|auth|permit|permission|access|reject|valid|block|limit|fault|reason|response|^ok$|^rc$|^ret|^meta$|^secret$|^data$|^saltindex$|^server|^version$|^config$|^message$|^p2p|^timestamp$`)
+
+func extensionAllowed(k string) bool {
+	return extensionName.MatchString(k) && !reservedName.MatchString(strings.ReplaceAll(k, "_", ""))
+}
+
+// The only extra shape supported is a pair: one null at the root and
+// one JSON number inside secret. Neither field participates in authorization.
+func nativeRootOK(root map[string]json.RawMessage) bool {
+	for k, v := range root {
 		switch k {
 		case "meta", "secret", "serverInfos":
-		default:
-			return "auth_registration_extra"
+			continue
 		}
+		return len(root) == 4 && root["meta"] != nil && root["secret"] != nil &&
+			root["serverInfos"] != nil && extensionAllowed(k) && string(v) == "null"
+	}
+	return true
+}
+
+func nativeFieldsOK(fields map[string]json.RawMessage, extended bool) bool {
+	if fields["version"] == nil || fields["saltIndex"] == nil || fields["data"] == nil {
+		return false
+	}
+	if !extended {
+		return len(fields) == 3
+	}
+	if len(fields) != 4 {
+		return false
+	}
+	for k, v := range fields {
+		switch k {
+		case "data", "version", "saltIndex":
+			continue
+		}
+		// RawMessage came from a validated JSON object. Quoted numbers,
+		// booleans and null must not be coerced.
+		return extensionAllowed(k) && len(v) > 0 && (v[0] == '-' || (v[0] >= '0' && v[0] <= '9'))
+	}
+	return false
+}
+
+func nativeConfig(root map[string]json.RawMessage) string {
+	if !nativeRootOK(root) {
+		return "auth_registration_extra"
 	}
 	var meta map[string]json.RawMessage
 	if json.Unmarshal(root["meta"], &meta) != nil || string(meta["code"]) != "200" {
@@ -294,8 +331,7 @@ func nativeConfig(root map[string]json.RawMessage) string {
 		return "auth_native_servers_only"
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(root["secret"], &fields) != nil || len(fields) != 3 ||
-		fields["version"] == nil || fields["saltIndex"] == nil || fields["data"] == nil {
+	if json.Unmarshal(root["secret"], &fields) != nil || !nativeFieldsOK(fields, len(root) == 4) {
 		return "auth_native_fields"
 	}
 	var cfg struct {
@@ -368,6 +404,9 @@ func registrationEnvelope(raw []byte) ([]byte, string) {
 		}
 		if reason := nativeConfig(root); reason != "" {
 			return nil, reason
+		}
+		if len(root) == 4 {
+			mainlandStage("auth_native_extension_pair")
 		}
 		mainlandStage("auth_native_config")
 		return raw, ""
